@@ -7,3 +7,4 @@ Pillow
 cloudinary
 google-genai
 jinja2
+streamlit-paste-button

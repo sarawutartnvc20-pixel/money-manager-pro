@@ -1,10 +1,17 @@
+import hashlib
 import hmac
 import html
+import io
 import os
 import time
 
 import pandas as pd
 import streamlit as st
+
+try:
+    from streamlit_paste_button import paste_image_button
+except ImportError:
+    paste_image_button = None
 
 # โมดูลภายในโปรเจกต์
 import logic as lg
@@ -156,6 +163,13 @@ SERVICE_ACC = {"รับกลางไอดี": "#2a78d6", "การแล�
 
 def esc(s) -> str:
     return html.escape(str(s if s is not None else ""))
+
+
+def _pil_to_png_bytes(pil_img) -> bytes:
+    buf = io.BytesIO()
+    img = pil_img.convert("RGB") if pil_img.mode not in ("RGB", "RGBA") else pil_img
+    img.save(buf, format="PNG")
+    return buf.getvalue()
 
 
 def fmt(v, dec: bool = True) -> str:
@@ -315,8 +329,37 @@ with tab1:
 
             with slot_in:
                 st.markdown("**💚 สลิปเงินเข้า** <span class='mm-tag'>สูงสุด 2 ใบ</span>", unsafe_allow_html=True)
-                in_files = st.file_uploader("สลิปเงินเข้า", type=IMG_TYPES, accept_multiple_files=True,
-                                            key=K("in_files"), label_visibility="collapsed") or []
+                pasted_in = st.session_state.setdefault(K("pasted_in"), [])
+                if paste_image_button is not None:
+                    pin_nonce = st.session_state.setdefault(K("pin_nonce"), 0)
+                    p_in = paste_image_button(
+                        label="📋 วางสลิปเข้า (Ctrl+V)",
+                        text_color="#ffffff",
+                        background_color="#16a34a",
+                        hover_background_color="#15803d",
+                        errors="ignore",
+                        key=K(f"paste_in_{pin_nonce}"),
+                    )
+                    if p_in.image_data is not None:
+                        png_b = _pil_to_png_bytes(p_in.image_data)
+                        ph = hashlib.md5(png_b).hexdigest()
+                        if ph != st.session_state.get(K("last_pin_hash")):
+                            st.session_state[K("last_pin_hash")] = ph
+                            if len(pasted_in) < 2:
+                                pasted_in.append(png_b)
+                            else:
+                                pasted_in[-1] = png_b
+                            st.session_state[K("pasted_in")] = pasted_in
+                    if pasted_in and st.button("🗑️ ล้างสลิปเข้าที่วาง", key=K("clr_pin")):
+                        st.session_state[K("pasted_in")] = []
+                        st.session_state[K("pin_nonce")] = pin_nonce + 1
+                        st.session_state.pop(K("last_pin_hash"), None)
+                        st.session_state.pop(K("in_sig"), None)
+                        st.rerun()
+
+                uploaded_in = st.file_uploader("สลิปเงินเข้า", type=IMG_TYPES, accept_multiple_files=True,
+                                               key=K("in_files"), label_visibility="collapsed") or []
+                in_files = list(uploaded_in) + [io.BytesIO(b) for b in pasted_in]
                 if len(in_files) > 2:
                     st.warning("ใช้ได้สูงสุด 2 ใบ ระบบจะใช้ 2 ใบแรก")
                     in_files = in_files[:2]
@@ -350,8 +393,34 @@ with tab1:
                 with slot_out:
                     st.markdown("**❤️ สลิปเงินออก** <span class='mm-tag'>ถ้าโอนให้ผู้ขายแล้ว</span>",
                                 unsafe_allow_html=True)
-                    out_file = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
-                                                label_visibility="collapsed")
+                    pasted_out = st.session_state.get(K("pasted_out"))
+                    if paste_image_button is not None:
+                        pout_nonce = st.session_state.setdefault(K("pout_nonce"), 0)
+                        p_out = paste_image_button(
+                            label="📋 วางสลิปออก (Ctrl+V)",
+                            text_color="#ffffff",
+                            background_color="#dc2626",
+                            hover_background_color="#b91c1c",
+                            errors="ignore",
+                            key=K(f"paste_out_{pout_nonce}"),
+                        )
+                        if p_out.image_data is not None:
+                            png_b = _pil_to_png_bytes(p_out.image_data)
+                            ph = hashlib.md5(png_b).hexdigest()
+                            if ph != st.session_state.get(K("last_pout_hash")):
+                                st.session_state[K("last_pout_hash")] = ph
+                                pasted_out = png_b
+                                st.session_state[K("pasted_out")] = pasted_out
+                        if pasted_out and st.button("🗑️ ล้างสลิปออกที่วาง", key=K("clr_pout")):
+                            st.session_state.pop(K("pasted_out"), None)
+                            st.session_state[K("pout_nonce")] = pout_nonce + 1
+                            st.session_state.pop(K("last_pout_hash"), None)
+                            st.session_state.pop(K("out_sig"), None)
+                            st.rerun()
+
+                    uploaded_out = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
+                                                    label_visibility="collapsed")
+                    out_file = uploaded_out or (io.BytesIO(pasted_out) if pasted_out else None)
                     out_sig = ""
                     out_amt = None
                     if out_file:
