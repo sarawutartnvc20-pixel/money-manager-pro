@@ -12,7 +12,12 @@ import re
 import streamlit as st
 from PIL import Image
 
-DEFAULT_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+DEFAULT_MODELS = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3-flash",
+    "gemini-flash-latest",
+]
 
 PROMPT = (
     "This image is a Thai bank / PromptPay transfer slip. "
@@ -63,21 +68,63 @@ def _client(key: str):
         return ("old", old_genai)
 
 
+def _discover_flash_models(kind: str, client) -> list[str]:
+    """ค้นหารุ่น Gemini Flash ที่บัญชีนี้ใช้งานได้จริง (ใช้เป็น fallback เมื่อรุ่นหลักถูกเปลี่ยนชื่อ/ปิด)"""
+    try:
+        names = []
+        if kind == "new":
+            for m in client.models.list():
+                name = (getattr(m, "name", "") or "").removeprefix("models/")
+                actions = getattr(m, "supported_actions", None) or []
+                if "gemini" in name and "flash" in name and (not actions or "generateContent" in actions):
+                    names.append(name)
+        else:
+            for m in client.list_models():
+                name = (getattr(m, "name", "") or "").removeprefix("models/")
+                methods = getattr(m, "supported_generation_methods", None) or []
+                if "gemini" in name and "flash" in name and "generateContent" in methods:
+                    names.append(name)
+        # เรียงรุ่นใหม่สุดขึ้นก่อน (เช่น 3.5 ก่อน 3.0 ก่อน 2.5)
+        return sorted(set(names), reverse=True)
+    except Exception:
+        return []
+
+
 def _ask(img: Image.Image) -> str:
     kind, client = _client(api_key())
+    tried = []
     last_err = None
-    for model in _models():
-        try:
-            if kind == "new":
-                resp = client.models.generate_content(model=model, contents=[PROMPT, img])
-            else:
-                resp = client.GenerativeModel(model).generate_content([PROMPT, img])
-            st.session_state["_gemini_working_model"] = model
-            return (getattr(resp, "text", "") or "").strip()
-        except Exception as e:  # รุ่นไม่มี/ถูกปิด -> ลองรุ่นถัดไป
-            last_err = e
-            continue
-    raise RuntimeError(f"เรียก Gemini ไม่สำเร็จทุกรุ่น ({', '.join(_models())}): {last_err}")
+
+    def try_list(model_list):
+        nonlocal last_err
+        for model in model_list:
+            if model in tried:
+                continue
+            tried.append(model)
+            try:
+                if kind == "new":
+                    resp = client.models.generate_content(model=model, contents=[PROMPT, img])
+                else:
+                    resp = client.GenerativeModel(model).generate_content([PROMPT, img])
+                st.session_state["_gemini_working_model"] = model
+                return (getattr(resp, "text", "") or "").strip()
+            except Exception as e:  # รุ่นไม่มี/ถูกปิด -> ลองรุ่นถัดไป
+                last_err = e
+                continue
+        return None
+
+    ans = try_list(_models())
+    if ans is not None:
+        return ans
+
+    # ถ้ารุ่นในลิสต์ใช้ไม่ได้ทั้งหมด ให้ดึงรายชื่อรุ่นที่บัญชีนี้ใช้ได้จริงมาลองอัตโนมัติ
+    discovered = _discover_flash_models(kind, client)
+    if discovered:
+        ans = try_list(discovered)
+        if ans is not None:
+            return ans
+
+    raise RuntimeError(f"เรียก Gemini ไม่สำเร็จทุกรุ่น ({', '.join(tried)}): {last_err}")
 
 
 def parse_amount(text: str):
