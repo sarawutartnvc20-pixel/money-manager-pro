@@ -1,0 +1,15 @@
+# Secrets (ห้ามอัปขึ้น GitHub เด็ดขาด)
+.streamlit/secrets.toml
+.env
+
+# ข้อมูลลูกค้า / สลิปธนาคาร (ข้อมูลส่วนบุคคล)
+slips/
+*.csv
+*.rar
+*.zip
+
+# Python
+__pycache__/
+*.py[cod]
+venv/
+env/
