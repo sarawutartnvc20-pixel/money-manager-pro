@@ -5,3 +5,5 @@ gspread>=6.0
 google-auth
 Pillow
 cloudinary
+google-genai
+jinja2

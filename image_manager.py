@@ -72,23 +72,20 @@ def _read_validated(file):
     return data, ALLOWED_FORMATS[fmt]
 
 
-def upload_image(file, subfolder="incoming", prefix="slip"):
+def upload_image_with_error(file, subfolder="incoming", prefix="slip") -> tuple[str, str]:
     """
-    อัปโหลดรูปไป Cloudinary (คืนค่า HTTPS URL) ถ้าไม่พร้อมจะเก็บในโฟลเดอร์ slips/ ของเครื่อง
-    คืนค่า "" เมื่อไฟล์ไม่ผ่านการตรวจหรืออัปโหลดไม่สำเร็จ (เหตุผลอยู่ใน im.last_error)
+    อัปโหลดรูปไป Cloudinary (คืนค่า (HTTPS URL, "")) ถ้าไม่พร้อมจะเก็บในโฟลเดอร์ slips/ ของเครื่อง
+    หากไม่สำเร็จจะคืน ("", ข้อความ error) — ปลอดภัยต่อการใช้งานหลาย session พร้อมกัน
     """
-    global last_error
-    last_error = ""
     if not file:
-        return ""
+        return "", ""
     if subfolder not in ALLOWED_SUBFOLDERS:
         subfolder = "incoming"
 
     try:
         data, ext = _read_validated(file)
     except Exception as e:
-        last_error = f"ไฟล์รูปไม่ถูกต้อง: {e}"
-        return ""
+        return "", f"ไฟล์รูปไม่ถูกต้อง: {e}"
 
     if configure_cloudinary():
         try:
@@ -98,7 +95,7 @@ def upload_image(file, subfolder="incoming", prefix="slip"):
             )
             url = response.get("secure_url", "")
             if url:
-                return url
+                return url, ""
         except Exception as e:
             logger.warning("Cloudinary upload error: %s", type(e).__name__)
 
@@ -109,11 +106,18 @@ def upload_image(file, subfolder="incoming", prefix="slip"):
         path = f"slips/{subfolder}/{safe_prefix}_{stamp}_{os.urandom(3).hex()}.{ext}"
         with open(path, "wb") as f:
             f.write(data)
-        return path
+        return path, ""
     except Exception as e:
         logger.warning("Local save error: %s", e)
-        last_error = "บันทึกรูปไม่สำเร็จ"
-        return ""
+        return "", "บันทึกรูปไม่สำเร็จ"
+
+
+def upload_image(file, subfolder="incoming", prefix="slip"):
+    """Wrapper เดิมเพื่อความเข้ากันได้ย้อนหลัง (แนะนำให้ใช้ upload_image_with_error แทน)"""
+    global last_error
+    url, err = upload_image_with_error(file, subfolder=subfolder, prefix=prefix)
+    last_error = err
+    return url
 
 
 def get_image_url(path):

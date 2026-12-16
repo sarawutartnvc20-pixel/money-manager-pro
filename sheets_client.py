@@ -20,6 +20,7 @@ MONTHLY_SHEET = "สรุปรายเดือน"
 
 # ใช้ RLock เพื่อป้องกันการเขียนชนกันภายในแอปเดียวกัน
 _lock = threading.RLock()
+_header_checked = False
 
 
 def safe_text(v):
@@ -157,11 +158,15 @@ def append_row(row_dict: dict):
             next_row = max(len(col_a) + 1, 2)
             sh.update(range_name=f"A{next_row}:L{next_row}", values=[values],
                       value_input_option="USER_ENTERED")
-            try:   # ใส่หัวคอลัมน์ L ให้อัตโนมัติถ้ายังไม่มี
-                if len(sh.row_values(1)) < 12 or not str(sh.cell(1, 12).value or "").strip():
-                    sh.update_cell(1, 12, "เกม")
-            except Exception:
-                logger.warning("เพิ่มหัวคอลัมน์ 'เกม' ไม่สำเร็จ")
+            global _header_checked
+            if not _header_checked:
+                try:   # ใส่หัวคอลัมน์ L ให้อัตโนมัติถ้ายังไม่มี (เช็กครั้งเดียวต่อรอบเซิร์ฟเวอร์)
+                    header_row = sh.row_values(1)
+                    if len(header_row) < 12 or not str(header_row[11] or "").strip():
+                        sh.update_cell(1, 12, "เกม")
+                    _header_checked = True
+                except Exception:
+                    logger.warning("เพิ่มหัวคอลัมน์ 'เกม' ไม่สำเร็จ")
             return new_id
         except Exception as e:
             _fail("บันทึกลง Google Sheets ไม่สำเร็จ", e)
@@ -209,6 +214,35 @@ def update_cell(row_id: int, column_name: str, value, row_num=None) -> bool:
             clear_cache()
 
 
+def update_row_fields(row_id: int, updates: dict, row_num=None) -> bool:
+    """อัปเดตหลายคอลัมน์ของแถวเดียวพร้อมกันด้วย batch_update (ลดการยิง API)"""
+    with _lock:
+        sh = get_gsheet()
+        if sh is None or not updates:
+            return False
+        try:
+            i = _find_row(sh, row_id, row_num)
+            if i is None:
+                return False
+            batch = []
+            for col_name, val in updates.items():
+                col_index = COL_MAP.get(col_name)
+                if col_index is None:
+                    continue
+                col_letter = chr(ord("A") + col_index)
+                clean_val = "" if val is None else safe_text(val)
+                batch.append({"range": f"{col_letter}{i}", "values": [[clean_val]]})
+            if not batch:
+                return False
+            sh.batch_update(batch, value_input_option="USER_ENTERED")
+            return True
+        except Exception as e:
+            _fail("อัปเดตข้อมูลไม่สำเร็จ", e)
+            return False
+        finally:
+            clear_cache()
+
+
 def delete_row(row_id: int, row_num=None) -> bool:
     with _lock:
         sh = get_gsheet()
@@ -235,7 +269,8 @@ def write_monthly_summary(rows: list) -> bool:
             try:
                 ws = spreadsheet.worksheet(MONTHLY_SHEET)
             except gspread.WorksheetNotFound:
-                ws = spreadsheet.add_worksheet(title=MONTHLY_SHEET, rows=200, cols=10)
+                ncols = max(10, len(rows[0]) if rows else 10)
+                ws = spreadsheet.add_worksheet(title=MONTHLY_SHEET, rows=200, cols=ncols)
             ws.clear()
             ws.update(range_name="A1", values=rows, value_input_option="USER_ENTERED")
             return True

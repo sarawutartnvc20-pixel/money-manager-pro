@@ -10,6 +10,7 @@ import streamlit as st
 import logic as lg
 import sheets_client as db
 import image_manager as im
+import slip_reader as sr
 
 # ============================================================
 # 1. Page config & Theme
@@ -319,8 +320,30 @@ with tab1:
                 if len(in_files) > 2:
                     st.warning("ใช้ได้สูงสุด 2 ใบ ระบบจะใช้ 2 ใบแรก")
                     in_files = in_files[:2]
-                for f in in_files:
+                in_amounts = []
+                in_hashes = []
+                for idx, f in enumerate(in_files):
                     st.image(f, width=170)
+                    h = sr.file_hash(f)
+                    in_hashes.append(h)
+                    if sr.is_ready():
+                        with st.spinner("🤖 กำลังอ่านยอดสลิปเงินเข้า..."):
+                            amt, err = sr.read_amount(f)
+                        if amt is not None:
+                            in_amounts.append(amt)
+                            st.markdown(f'<span class="mm-amt ok">🤖 อ่านได้ {fmt(amt)} ฿</span>', unsafe_allow_html=True)
+                        else:
+                            st.markdown(f'<span class="mm-amt no">⚠️ {esc(err or "อ่านยอดไม่ได้")}</span>', unsafe_allow_html=True)
+                            if st.button("🔄 อ่านใหม่", key=K(f"retry_in_{idx}_{h[:8]}")):
+                                sr.forget(f)
+                                st.session_state.pop(K("in_sig"), None)
+                                st.rerun()
+
+                in_sig = tuple(in_hashes)
+                if in_sig != st.session_state.get(K("in_sig")):
+                    st.session_state[K("in_sig")] = in_sig
+                    if in_amounts:
+                        st.session_state[K("income")] = round(sum(in_amounts), 2)
 
             out_file = None
             if has_out:
@@ -329,15 +352,30 @@ with tab1:
                                 unsafe_allow_html=True)
                     out_file = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
                                                 label_visibility="collapsed")
+                    out_sig = ""
+                    out_amt = None
                     if out_file:
                         st.image(out_file, width=170)
+                        out_sig = sr.file_hash(out_file)
+                        if sr.is_ready():
+                            with st.spinner("🤖 กำลังอ่านยอดสลิปเงินออก..."):
+                                out_amt, out_err = sr.read_amount(out_file)
+                            if out_amt is not None:
+                                st.markdown(f'<span class="mm-amt ok">🤖 อ่านได้ {fmt(out_amt)} ฿</span>', unsafe_allow_html=True)
+                            else:
+                                st.markdown(f'<span class="mm-amt no">⚠️ {esc(out_err or "อ่านยอดไม่ได้")}</span>', unsafe_allow_html=True)
+                                if st.button("🔄 อ่านใหม่", key=K(f"retry_out_{out_sig[:8]}")):
+                                    sr.forget(out_file)
+                                    st.session_state.pop(K("out_sig"), None)
+                                    st.rerun()
 
-            # >>> จุดเสียบระบบอ่านสลิปของคุณ <<<
-            # ไฟล์ที่อัปโหลด: in_files (list 0-2 ใบ), out_file (1 ใบหรือ None)
-            # อ่านยอดแล้วใส่ช่องกรอกด้านล่างก่อนถึง Step 3 ได้ด้วย:
-            #   st.session_state[K("income")]     = ยอดเงินเข้า   (รับกลางไอดี / เช่าจอดูบอล)
-            #   st.session_state[K("out_amount")] = ยอดโอนออก
-            # (ต้องตั้งค่าก่อนที่ st.number_input ของ Step 3 จะถูกสร้างในรอบนั้น)
+                    if out_sig != st.session_state.get(K("out_sig")):
+                        st.session_state[K("out_sig")] = out_sig
+                        if out_amt is not None:
+                            st.session_state[K("out_amount")] = round(out_amt, 2)
+
+            if not sr.is_ready() and (in_files or out_file):
+                st.caption("💡 ตั้งค่า `GEMINI_API_KEY` ใน Secrets เพื่อให้อ่านยอดจากสลิปอัตโนมัติ")
 
         # ---------- Step 3 ----------
         with st.container(border=True):
@@ -488,9 +526,9 @@ with tab1:
                         if f is None:
                             urls[pre] = ""
                             continue
-                        u = im.upload_image(f, subfolder=sub, prefix=f"{tag}_{pre}")
+                        u, err = im.upload_image_with_error(f, subfolder=sub, prefix=f"{tag}_{pre}")
                         if not u:
-                            upload_err = im.last_error or "อัปโหลดสลิปไม่สำเร็จ"
+                            upload_err = err or "อัปโหลดสลิปไม่สำเร็จ"
                             break
                         urls[pre] = u
 
@@ -512,6 +550,11 @@ with tab1:
                         if note.strip():
                             parts.append(note.strip())
 
+                        transfer_status = (
+                            "โอนแล้ว"
+                            if (service != "รับกลางไอดี" or out_amount > 0 or bool(urls["out"]))
+                            else "รอโอนออก"
+                        )
                         new_id = db.append_row({
                             "วันที่": lg.now_th().strftime("%Y-%m-%d %H:%M"),
                             "ประเภท": service,
@@ -520,7 +563,7 @@ with tab1:
                             "ยอดเข้า": round(calc.income, 2),
                             "ยอดออก": round(calc.expense, 2),
                             "กำไร": round(calc.profit, 2),
-                            "สถานะโอนออก": "โอนแล้ว",
+                            "สถานะโอนออก": transfer_status,
                             "สลิปเข้า": urls["in1"],
                             "สลิปเข้า 2": urls["in2"],
                             "สลิปออก": urls["out"],
@@ -565,15 +608,16 @@ def record_card(row, key_prefix: str):
     rown = int(row["_row"])
     kp = f"{key_prefix}_{rown}"
     t = row["dt"].strftime("%H:%M") if pd.notna(row["dt"]) else "--:--"
-    typ = str(row["ประเภท"])
-    title = (f"#{rid} · {t} · {lg.category_label(row['cat'])} · เข้า {fmt(row['ยอดเข้า'])} · "
+    status_val = str(row.get("สถานะโอนออก", "")).strip()
+    status_badge = " · ⏳ รอโอนออก" if status_val == "รอโอนออก" else ""
+    title = (f"#{rid} · {t} · {lg.category_label(row['cat'])}{status_badge} · เข้า {fmt(row['ยอดเข้า'])} · "
              f"ออก {fmt(row['ยอดออก'])} · กำไร {fmt(row['กำไร'])} ฿")
     with st.expander(title):
         c1, c2 = st.columns([3, 1])
         with c1:
             st.markdown(
                 f'<div class="mm-row"><span>💰 ยอดเงินเข้า</span><b>{fmt(row["ยอดเข้า"])} ฿</b></div>'
-                f'<div class="mm-row"><span>💸 ยอดโอนออก</span><b>{fmt(row["ยอดออก"])} ฿</b></div>'
+                f'<div class="mm-row"><span>💸 ยอดโอนออก <span class="mm-tag">{esc(status_val or "-")}</span></span><b>{fmt(row["ยอดออก"])} ฿</b></div>'
                 f'<div class="mm-row"><span>📈 กำไร</span><b>{fmt(row["กำไร"])} ฿</b></div>'
                 f'<div class="mm-row sm"><span>📝 {esc(row["รายละเอียด"]) or "-"}</span></div>',
                 unsafe_allow_html=True,
@@ -596,7 +640,40 @@ def record_card(row, key_prefix: str):
         with i3:
             render_slip_item(row["สลิปออก"], "สลิปออก")
 
-        if st.toggle("📷 แนบ/เปลี่ยนสลิป", key=f"{kp}_tg_{rid}"):
+        t1, t2 = st.columns(2)
+        show_edit = t1.toggle("✏️ แก้ไขรายการ", key=f"{kp}_ed_{rid}")
+        show_slip = t2.toggle("📷 แนบ/เปลี่ยนสลิป", key=f"{kp}_tg_{rid}")
+
+        if show_edit:
+            e1, e2, e3 = st.columns(3)
+            new_in = e1.number_input("ยอดเข้า (฿)", min_value=0.0, value=float(row["ยอดเข้า"]),
+                                     step=10.0, format="%.2f", key=f"{kp}_ein_{rid}")
+            new_out = e2.number_input("ยอดออก (฿)", min_value=0.0, value=float(row["ยอดออก"]),
+                                      step=10.0, format="%.2f", key=f"{kp}_eout_{rid}")
+            status_opts = ["โอนแล้ว", "รอโอนออก"]
+            if status_val and status_val not in status_opts:
+                status_opts.append(status_val)
+            new_status = e3.selectbox("สถานะโอนออก", status_opts,
+                                      index=status_opts.index(status_val) if status_val in status_opts else 0,
+                                      key=f"{kp}_est_{rid}")
+            new_desc = st.text_input("รายละเอียด", value=str(row["รายละเอียด"]), max_chars=250,
+                                     key=f"{kp}_edesc_{rid}")
+            new_profit = round(new_in - new_out, 2)
+            st.caption(f"📈 กำไรใหม่: **{fmt(new_profit)} ฿**")
+            if st.button("💾 บันทึกการแก้ไข", type="primary", key=f"{kp}_esave_{rid}"):
+                if db.update_row_fields(rid, {
+                    "ยอดเข้า": round(new_in, 2),
+                    "ยอดออก": round(new_out, 2),
+                    "กำไร": new_profit,
+                    "สถานะโอนออก": new_status,
+                    "รายละเอียด": new_desc.strip(),
+                }, rown):
+                    flash(f"✅ แก้ไขรายการ #{rid} แล้ว")
+                    st.rerun()
+                else:
+                    st.error("แก้ไขไม่สำเร็จ — ข้อมูลในชีทอาจถูกแก้จากที่อื่น กด “โหลดข้อมูลล่าสุด” แล้วลองใหม่")
+
+        if show_slip:
             u1, u2, u3 = st.columns(3)
             r1 = u1.file_uploader("สลิปเข้า 1", type=IMG_TYPES, key=f"{kp}_u1_{rid}")
             r2 = u2.file_uploader("สลิปเข้า 2", type=IMG_TYPES, key=f"{kp}_u2_{rid}")
@@ -607,9 +684,12 @@ def record_card(row, key_prefix: str):
                                              (r2, "สลิปเข้า 2", "incoming", "in2"),
                                              (r3, "สลิปออก", "outgoing", "out")):
                     if f:
-                        url = im.upload_image(f, subfolder=sub, prefix=f"{rid}_{pre}")
+                        url, err = im.upload_image_with_error(f, subfolder=sub, prefix=f"{rid}_{pre}")
                         if not url:
-                            st.error(f"❌ {im.last_error or 'อัปโหลดสลิปไม่สำเร็จ'}")
+                            st.error(f"❌ {err or 'อัปโหลดสลิปไม่สำเร็จ'}")
+                        elif colname == "สลิปออก" and status_val == "รอโอนออก":
+                            if db.update_row_fields(rid, {colname: url, "สถานะโอนออก": "โอนแล้ว"}, rown):
+                                changed = True
                         elif db.update_cell(rid, colname, url, rown):
                             changed = True
                 if changed:
