@@ -446,6 +446,34 @@ with tab1:
             if not sr.is_ready() and (in_files or out_file):
                 st.caption("💡 ตั้งค่า `GEMINI_API_KEY` ใน Secrets เพื่อให้อ่านยอดจากสลิปอัตโนมัติ")
 
+            # Auto-tick ค่าบริการเสริม (เช่น โยกเฟส/โยกเมล +40) เมื่อยอดสลิปเข้า-ออกตรงเป๊ะ
+            if service == "รับกลางไอดี":
+                cur_in = float(st.session_state.get(K("income"), 0.0) or 0.0)
+                cur_out = float(st.session_state.get(K("out_amount"), 0.0) or 0.0)
+                auto_sig = (in_sig, st.session_state.get(K("out_sig"), ""), game, round(cur_in, 2), round(cur_out, 2))
+                if cur_in > 0 and cur_out > 0 and auto_sig != st.session_state.get(K("auto_tick_sig")):
+                    st.session_state[K("auto_tick_sig")] = auto_sig
+                    cur_inc = st.session_state.get(K("fee_mode"), "exclude") == "include"
+                    cur_disc = lg.LOYAL_DISCOUNT if st.session_state.get(K("loyal"), False) else 0.0
+                    base_c = lg.compute_middleman(cur_in, 0.0, cur_inc, cur_out, game, 0.0, cur_disc)
+                    if base_c.diff is not None and abs(base_c.diff) >= 0.01:
+                        matched_label = None
+                        for xk, xlabel, xamt in G.extras:
+                            if xk in lg.TOPUP_EXTRAS:
+                                continue
+                            test_c = lg.compute_middleman(cur_in, xamt, cur_inc, cur_out, game, 0.0, cur_disc)
+                            if test_c.diff is not None and abs(test_c.diff) < 0.01:
+                                st.session_state[K(f"x_{game}_{xk}")] = True
+                                matched_label = f"{xlabel} (+{fmt(xamt)})"
+                                break
+                        st.session_state[K("auto_ticked")] = matched_label
+                    else:
+                        if st.session_state.get(K("auto_ticked")):
+                            for xk, _, _ in G.extras:
+                                if xk not in lg.TOPUP_EXTRAS:
+                                    st.session_state[K(f"x_{game}_{xk}")] = False
+                            st.session_state[K("auto_ticked")] = None
+
         # ---------- Step 3 ----------
         with st.container(border=True):
             step(3, "ยอดเงิน & รายละเอียด")
@@ -538,8 +566,10 @@ with tab1:
                     if abs(calc.diff) < 0.01:
                         parts = [f"ค่ากลาง {fmt(calc.base_fee)}"]
                         parts += [f"{xl.split(' ', 1)[-1]} {fmt(xa)}" for xl, xa in sel_extras]
+                        auto_lbl = st.session_state.get(K("auto_ticked"))
+                        auto_txt = f"<br>🤖 ระบบติ๊ก <b>{esc(auto_lbl)}</b> ให้อัตโนมัติตามยอดสลิป" if auto_lbl and sel_extras else ""
                         notes.append(("ok", f"✅ ยอดโอนออกถูกต้อง: เข้า {fmt(calc.income)} − ออก {fmt(calc.expense)} "
-                                            f"= {fmt(calc.profit)} ฿ ({' + '.join(parts)})"))
+                                            f"= {fmt(calc.profit)} ฿ ({' + '.join(parts)}){auto_txt}"))
                     else:
                         sign = "มากกว่า" if calc.diff > 0 else "น้อยกว่า"
                         msg = (f"⚠️ ส่วนต่างที่ได้ {fmt(calc.profit)} ฿ {sign}ที่ควรได้ "
