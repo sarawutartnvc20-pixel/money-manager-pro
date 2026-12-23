@@ -12,6 +12,7 @@ import logic as lg
 import sheets_client as db
 import image_manager as im
 import slip_reader as sr
+import paste_box as pb
 
 # ============================================================
 # 1. Page config & Theme
@@ -255,7 +256,7 @@ def slip_chip_html(info: sr.SlipInfo) -> str:
     if parts:
         return f'<div class="mm-amt ok">🤖 {" · ".join(parts)}</div>'
     if info.error:
-        return f'<div class="mm-amt no">⚠️ {esc(info.error[:90])}</div>'
+        return f'<div class="mm-amt no">⚠️ {esc(info.error[:180])}</div>'
     return '<div class="mm-amt muted">ยังไม่ได้อ่านสลิป</div>'
 
 
@@ -412,9 +413,9 @@ with tab1:
                                 format_func=lambda g: f"{lg.GAMES[g].icon} {g}", key="pref_game")
             G = lg.GAMES[game]
 
-        # ---------- Step 2 (อัปโหลดสลิป + AI อ่านยอด/วันเวลา/ชื่อ/Ref + กันลงซ้ำ) ----------
+        # ---------- Step 2 (อัปโหลดสลิป / Ctrl+V + AI อ่านยอด/วันเวลา/ชื่อ/Ref + กันลงซ้ำ) ----------
         with st.container(border=True):
-            ai_hint = "AI อ่านยอด/วันเวลา/Ref ให้อัตโนมัติ" if sr.is_ready() else "ยังไม่ได้ตั้ง GEMINI_API_KEY (ยังเช็กไฟล์ซ้ำได้)"
+            ai_hint = "กด Ctrl+V วางสลิปได้เลย · AI อ่านให้อัตโนมัติ" if sr.is_ready() else "กด Ctrl+V วางสลิปได้เลย (ยังไม่ได้ตั้ง GEMINI_API_KEY)"
             step(2, "อัปโหลดสลิป", ai_hint)
             has_out = service in lg.GAME_SERVICES
             slot_in, slot_out = (st.columns(2) if has_out else (st.container(), None))
@@ -422,18 +423,39 @@ with tab1:
             in_infos = []
             with slot_in:
                 st.markdown("**💚 สลิปเงินเข้า** <span class='mm-tag'>สูงสุด 2 ใบ</span>", unsafe_allow_html=True)
-                in_files = st.file_uploader("สลิปเงินเข้า", type=IMG_TYPES, accept_multiple_files=True,
-                                            key=K("in_files"), label_visibility="collapsed") or []
-                if len(in_files) > 2:
+                in_uploaded = st.file_uploader("สลิปเงินเข้า", type=IMG_TYPES, accept_multiple_files=True,
+                                               key=K("in_files"), label_visibility="collapsed") or []
+                pasted_in = st.session_state.setdefault(K("pasted_in"), [])
+                new_p_in = pb.render_paste_box("in", key=K("pb_in"), label="วางสลิปเข้า", is_default=True, variant="in")
+                if new_p_in is not None:
+                    if len(in_uploaded) + len(pasted_in) < 2:
+                        pasted_in.append(new_p_in)
+                        st.session_state[K("pasted_in")] = pasted_in
+                    else:
+                        st.warning("มีสลิปเงินเข้าครบ 2 ใบแล้ว ลบใบเดิมก่อนวางเพิ่ม")
+
+                in_entries = [(f, False, idx) for idx, f in enumerate(in_uploaded)] + \
+                             [(f, True, idx) for idx, f in enumerate(pasted_in)]
+                if len(in_entries) > 2:
                     st.warning("ใช้ได้สูงสุด 2 ใบ ระบบจะใช้ 2 ใบแรก")
-                    in_files = in_files[:2]
-                for idx, f in enumerate(in_files):
+                    in_entries = in_entries[:2]
+                in_files = [f for f, _, _ in in_entries]
+
+                for pos, (f, is_pasted, orig_idx) in enumerate(in_entries):
                     info = read_slip_with_spinner(f)
                     in_infos.append(info)
                     st.image(f, width=170)
                     st.markdown(slip_chip_html(info), unsafe_allow_html=True)
-                    if sr.is_ready() and st.button("🔄 อ่านใหม่", key=K(f"re_in_{idx}_{info.short_hash}")):
+                    bcols = st.columns([1, 1]) if is_pasted else [st.container()]
+                    if sr.is_ready() and bcols[0].button("🔄 อ่านใหม่", key=K(f"re_in_{pos}_{info.short_hash}")):
                         sr.forget(f)
+                        st.session_state.pop(K("_auto_in_sig"), None)
+                        st.rerun()
+                    if is_pasted and bcols[1].button("🗑️ ลบรูป", key=K(f"rm_pin_{orig_idx}_{info.short_hash}")):
+                        cur = st.session_state.get(K("pasted_in"), [])
+                        if 0 <= orig_idx < len(cur):
+                            cur.pop(orig_idx)
+                        st.session_state[K("pasted_in")] = cur
                         st.session_state.pop(K("_auto_in_sig"), None)
                         st.rerun()
 
@@ -443,14 +465,24 @@ with tab1:
                 with slot_out:
                     st.markdown("**❤️ สลิปเงินออก** <span class='mm-tag'>ถ้าโอนให้ผู้ขายแล้ว</span>",
                                 unsafe_allow_html=True)
-                    out_file = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
-                                                label_visibility="collapsed")
+                    out_uploaded = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
+                                                    label_visibility="collapsed")
+                    new_p_out = pb.render_paste_box("out", key=K("pb_out"), label="วางสลิปออก", is_default=False, variant="out")
+                    if new_p_out is not None:
+                        st.session_state[K("pasted_out")] = new_p_out
+                    out_is_pasted = out_uploaded is None and st.session_state.get(K("pasted_out")) is not None
+                    out_file = out_uploaded or st.session_state.get(K("pasted_out"))
                     if out_file:
                         out_info = read_slip_with_spinner(out_file)
                         st.image(out_file, width=170)
                         st.markdown(slip_chip_html(out_info), unsafe_allow_html=True)
-                        if sr.is_ready() and st.button("🔄 อ่านใหม่", key=K(f"re_out_{out_info.short_hash}")):
+                        bcols = st.columns([1, 1]) if out_is_pasted else [st.container()]
+                        if sr.is_ready() and bcols[0].button("🔄 อ่านใหม่", key=K(f"re_out_{out_info.short_hash}")):
                             sr.forget(out_file)
+                            st.session_state.pop(K("_auto_out_sig"), None)
+                            st.rerun()
+                        if out_is_pasted and bcols[1].button("🗑️ ลบรูป", key=K(f"rm_pout_{out_info.short_hash}")):
+                            st.session_state.pop(K("pasted_out"), None)
                             st.session_state.pop(K("_auto_out_sig"), None)
                             st.rerun()
 

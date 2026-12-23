@@ -108,11 +108,35 @@ def _resize_for_ai(img: Image.Image, max_side: int = 1600) -> Image.Image:
     return img
 
 
+def _is_auth_error(err: Exception) -> bool:
+    s = str(err).upper()
+    return any(tok in s for tok in (
+        "401", "UNAUTHENTICATED", "API_KEY_INVALID", "API KEY NOT VALID",
+        "ACCESS_TOKEN_TYPE_UNSUPPORTED", "PERMISSION_DENIED", "403",
+    ))
+
+
+def _friendly_error(err: Exception, models: list[str] | None = None) -> str:
+    s = str(err)
+    su = s.upper()
+    if any(t in su for t in ("401", "UNAUTHENTICATED", "API_KEY_INVALID", "API KEY NOT VALID", "ACCESS_TOKEN_TYPE_UNSUPPORTED")):
+        return "GEMINI_API_KEY ใช้ไม่ได้ — กรุณาใช้คีย์จาก Google AI Studio (ขึ้นต้นด้วย AIza...) แล้วตั้งค่าใน Secrets"
+    if "403" in su or "PERMISSION_DENIED" in su:
+        return "GEMINI_API_KEY ไม่มีสิทธิ์ใช้งานโมเดลนี้ (ตรวจสอบ Project / Billing / API Restriction)"
+    if "429" in su or "RESOURCE_EXHAUSTED" in su or "QUOTA" in su:
+        return "เกินโควตา Gemini ชั่วคราว รอสักครู่แล้วกด “อ่านใหม่”"
+    if models:
+        short = re.sub(r"\s+", " ", s)[:120]
+        return f"เรียก Gemini ไม่สำเร็จ ({', '.join(models)}): {short}"
+    return re.sub(r"\s+", " ", s)[:140]
+
+
 def _ask(img: Image.Image) -> str:
     kind, client = _client(api_key())
     prepared = _resize_for_ai(img)
+    models = _models()
     last_err = None
-    for model in _models():
+    for model in models:
         try:
             if kind == "new":
                 resp = client.models.generate_content(model=model, contents=[PROMPT, prepared])
@@ -120,10 +144,12 @@ def _ask(img: Image.Image) -> str:
                 resp = client.GenerativeModel(model).generate_content([PROMPT, prepared])
             st.session_state["_gemini_working_model"] = model
             return (getattr(resp, "text", "") or "").strip()
-        except Exception as e:  # รุ่นไม่มี/ถูกปิด -> ลองรุ่นถัดไป
+        except Exception as e:
+            if _is_auth_error(e):
+                raise RuntimeError(_friendly_error(e))
             last_err = e
             continue
-    raise RuntimeError(f"เรียก Gemini ไม่สำเร็จทุกรุ่น ({', '.join(_models())}): {last_err}")
+    raise RuntimeError(_friendly_error(last_err or RuntimeError("ไม่ทราบสาเหตุ"), models))
 
 
 def parse_amount(text: str):
