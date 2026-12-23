@@ -19,7 +19,12 @@ import pandas as pd
 import streamlit as st
 from PIL import Image
 
-DEFAULT_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
+DEFAULT_MODELS = [
+    "gemini-flash-lite-latest",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest",
+]
 
 PROMPT = (
     "Read this Thai transfer slip. Reply ONLY valid JSON with keys: "
@@ -95,7 +100,7 @@ def _client(key: str):
         return ("old", old_genai)
 
 
-def _resize_for_ai(img: Image.Image, max_side: int = 960) -> Image.Image:
+def _resize_for_ai(img: Image.Image, max_side: int = 1024) -> Image.Image:
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     w, h = img.size
@@ -106,14 +111,13 @@ def _resize_for_ai(img: Image.Image, max_side: int = 960) -> Image.Image:
 
 
 def _fast_config(kind: str):
-    """จำกัด output เป็น JSON สั้น ๆ เพื่อให้อ่านสลิปไว (ไม่ใส่ thinking_config กันยิงซ้ำ 2 รอบ)"""
+    """บังคับตอบ JSON ด้วย temperature=0 (ไม่จำกัด max_output_tokens แคบเกินไป กันโมเดลคิดจนตัด JSON ทิ้ง)"""
     if kind != "new":
         return None
     try:
         from google.genai import types
         return types.GenerateContentConfig(
             temperature=0,
-            max_output_tokens=128,
             response_mime_type="application/json",
         )
     except Exception:
@@ -147,10 +151,13 @@ def _friendly_error(err: Exception, models: list[str] | None = None) -> str:
 
 
 def _discover_models(kind: str, client) -> list[str]:
-    """ดึงรายชื่อโมเดล Gemini ที่รองรับ generateContent จาก API อัตโนมัติ (กรณีชื่อรุ่นเริ่มต้นถูกปิด)"""
+    """ดึงรายชื่อโมเดล Gemini ที่รองรับ generateContent จาก API อัตโนมัติ (กรณีชื่อรุ่นเริ่มต้นใช้ไม่ได้)"""
     try:
         names = []
-        skip = ("embedding", "imagen", "veo", "tts", "audio", "live", "whisper", "aqa", "learnlm")
+        skip = (
+            "embedding", "imagen", "veo", "tts", "audio", "live",
+            "whisper", "aqa", "learnlm", "image", "omni",
+        )
         if kind == "new":
             for m in client.models.list():
                 name = str(getattr(m, "name", "") or "").removeprefix("models/")
@@ -165,15 +172,15 @@ def _discover_models(kind: str, client) -> list[str]:
                 if "gemini" in name.lower() and not any(k in name.lower() for k in skip):
                     if "generateContent" in methods:
                         names.append(name)
-        # เรียงให้รุ่น flash ที่ไม่ใช่ image/thinking มาก่อน และรุ่นใหม่กว่ามาก่อน
+        # เรียงให้รุ่น flash-lite (ไม่คิดนาน, ไวสุด ~0.7-1.5 วินาที) มาก่อน แล้วค่อยตามด้วย flash
         def _rank(n: str):
             nl = n.lower()
             is_flash = 0 if "flash" in nl else 1
-            is_lite = 1 if "lite" in nl else 0
-            ver = re.findall(r"\d+(?:\.\d+)?", nl)
-            ver_num = float(ver[0]) if ver else 0.0
+            is_lite = 0 if "lite" in nl else 1
             is_preview = 1 if ("preview" in nl or "exp" in nl) else 0
-            return (is_flash, is_preview, is_lite, -ver_num, nl)
+            ver = re.findall(r"\d+(?:\.\d+)?", nl)
+            ver_num = float(ver[0]) if ver else 99.0  # latest alias stays high
+            return (is_flash, is_lite, is_preview, -ver_num, nl)
         return sorted(dict.fromkeys(names), key=_rank)[:8]
     except Exception:
         return []
@@ -201,8 +208,8 @@ def _ask(img: Image.Image) -> str:
                         try:
                             resp = client.models.generate_content(config=cfg, **kwargs)
                         except Exception as cfg_err:
-                            # บางรุ่นไม่รองรับ thinking_config -> ลองแบบไม่ใส่ config
-                            if "thinking" in str(cfg_err).lower() or "invalid" in str(cfg_err).lower():
+                            # บางรุ่นไม่รองรับ response_mime_type -> ลองแบบไม่ใส่ config
+                            if "invalid" in str(cfg_err).lower() or "mime" in str(cfg_err).lower():
                                 resp = client.models.generate_content(**kwargs)
                             else:
                                 raise
@@ -210,9 +217,13 @@ def _ask(img: Image.Image) -> str:
                         resp = client.models.generate_content(**kwargs)
                 else:
                     resp = client.GenerativeModel(model).generate_content([PROMPT, prepared])
+                txt = (getattr(resp, "text", "") or "").strip()
+                if not txt:
+                    last_err = RuntimeError(f"โมเดล {model} ตอบกลับว่างเปล่า")
+                    continue
                 _MODEL_CACHE[key[:12]] = model
                 st.session_state["_gemini_working_model"] = model
-                return (getattr(resp, "text", "") or "").strip()
+                return txt
             except Exception as e:
                 if _is_auth_error(e):
                     raise RuntimeError(_friendly_error(e))

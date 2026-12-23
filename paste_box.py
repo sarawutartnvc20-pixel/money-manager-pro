@@ -95,7 +95,8 @@ export default function(component) {
   btn.textContent = 'วางรูป';
   wrap.appendChild(txt);
   wrap.appendChild(btn);
-  parentElement.innerHTML = '';
+  const oldWrap = parentElement.querySelector('.mm-paste-wrap');
+  if (oldWrap) oldWrap.remove();
   parentElement.appendChild(wrap);
 
   const syncActive = () => {
