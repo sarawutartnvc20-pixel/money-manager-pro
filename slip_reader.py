@@ -76,9 +76,9 @@ def _models() -> list:
             first.append(m)
     except Exception:
         pass
-    working = st.session_state.get("_gemini_working_model")
-    if working:
-        first.insert(0, working)
+    cached = _MODEL_CACHE.get(api_key()[:12]) or st.session_state.get("_gemini_working_model")
+    if cached:
+        first.insert(0, cached)
     seen, out = set(), []
     for m in first + DEFAULT_MODELS:
         if m not in seen:
@@ -98,14 +98,33 @@ def _client(key: str):
         return ("old", old_genai)
 
 
-def _resize_for_ai(img: Image.Image, max_side: int = 1600) -> Image.Image:
+def _resize_for_ai(img: Image.Image, max_side: int = 1024) -> Image.Image:
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     w, h = img.size
     if max(w, h) > max_side:
         scale = max_side / float(max(w, h))
-        img = img.resize((int(w * scale), int(h * scale)), Image.LANCZOS)
+        img = img.resize((int(w * scale), int(h * scale)), Image.BILINEAR)
     return img
+
+
+def _fast_config(kind: str):
+    """ปิด thinking + จำกัด output เป็น JSON สั้น ๆ เพื่อให้อ่านสลิปไวที่สุด"""
+    if kind != "new":
+        return None
+    try:
+        from google.genai import types
+        return types.GenerateContentConfig(
+            temperature=0,
+            max_output_tokens=256,
+            response_mime_type="application/json",
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+        )
+    except Exception:
+        return None
+
+
+_MODEL_CACHE: dict[str, str] = {}
 
 
 def _is_auth_error(err: Exception) -> bool:
@@ -165,8 +184,10 @@ def _discover_models(kind: str, client) -> list[str]:
 
 
 def _ask(img: Image.Image) -> str:
-    kind, client = _client(api_key())
+    key = api_key()
+    kind, client = _client(key)
     prepared = _resize_for_ai(img)
+    cfg = _fast_config(kind)
     models = _models()
     tried: list[str] = []
     last_err = None
@@ -179,9 +200,21 @@ def _ask(img: Image.Image) -> str:
             tried.append(model)
             try:
                 if kind == "new":
-                    resp = client.models.generate_content(model=model, contents=[PROMPT, prepared])
+                    kwargs = {"model": model, "contents": [PROMPT, prepared]}
+                    if cfg is not None:
+                        try:
+                            resp = client.models.generate_content(config=cfg, **kwargs)
+                        except Exception as cfg_err:
+                            # บางรุ่นไม่รองรับ thinking_config -> ลองแบบไม่ใส่ config
+                            if "thinking" in str(cfg_err).lower() or "invalid" in str(cfg_err).lower():
+                                resp = client.models.generate_content(**kwargs)
+                            else:
+                                raise
+                    else:
+                        resp = client.models.generate_content(**kwargs)
                 else:
                     resp = client.GenerativeModel(model).generate_content([PROMPT, prepared])
+                _MODEL_CACHE[key[:12]] = model
                 st.session_state["_gemini_working_model"] = model
                 return (getattr(resp, "text", "") or "").strip()
             except Exception as e:
