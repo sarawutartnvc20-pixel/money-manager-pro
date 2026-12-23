@@ -131,25 +131,78 @@ def _friendly_error(err: Exception, models: list[str] | None = None) -> str:
     return re.sub(r"\s+", " ", s)[:140]
 
 
+def _discover_models(kind: str, client) -> list[str]:
+    """ดึงรายชื่อโมเดล Gemini ที่รองรับ generateContent จาก API อัตโนมัติ (กรณีชื่อรุ่นเริ่มต้นถูกปิด)"""
+    try:
+        names = []
+        skip = ("embedding", "imagen", "veo", "tts", "audio", "live", "whisper", "aqa", "learnlm")
+        if kind == "new":
+            for m in client.models.list():
+                name = str(getattr(m, "name", "") or "").removeprefix("models/")
+                actions = getattr(m, "supported_actions", None) or []
+                if "gemini" in name.lower() and not any(k in name.lower() for k in skip):
+                    if not actions or "generateContent" in actions:
+                        names.append(name)
+        else:
+            for m in client.list_models():
+                name = str(getattr(m, "name", "") or "").removeprefix("models/")
+                methods = getattr(m, "supported_generation_methods", None) or []
+                if "gemini" in name.lower() and not any(k in name.lower() for k in skip):
+                    if "generateContent" in methods:
+                        names.append(name)
+        # เรียงให้รุ่น flash ที่ไม่ใช่ image/thinking มาก่อน และรุ่นใหม่กว่ามาก่อน
+        def _rank(n: str):
+            nl = n.lower()
+            is_flash = 0 if "flash" in nl else 1
+            is_lite = 1 if "lite" in nl else 0
+            ver = re.findall(r"\d+(?:\.\d+)?", nl)
+            ver_num = float(ver[0]) if ver else 0.0
+            is_preview = 1 if ("preview" in nl or "exp" in nl) else 0
+            return (is_flash, is_preview, is_lite, -ver_num, nl)
+        return sorted(dict.fromkeys(names), key=_rank)[:8]
+    except Exception:
+        return []
+
+
 def _ask(img: Image.Image) -> str:
     kind, client = _client(api_key())
     prepared = _resize_for_ai(img)
     models = _models()
+    tried: list[str] = []
     last_err = None
-    for model in models:
-        try:
-            if kind == "new":
-                resp = client.models.generate_content(model=model, contents=[PROMPT, prepared])
-            else:
-                resp = client.GenerativeModel(model).generate_content([PROMPT, prepared])
-            st.session_state["_gemini_working_model"] = model
-            return (getattr(resp, "text", "") or "").strip()
-        except Exception as e:
-            if _is_auth_error(e):
-                raise RuntimeError(_friendly_error(e))
-            last_err = e
-            continue
-    raise RuntimeError(_friendly_error(last_err or RuntimeError("ไม่ทราบสาเหตุ"), models))
+
+    def _try_list(candidates: list[str]):
+        nonlocal last_err
+        for model in candidates:
+            if model in tried:
+                continue
+            tried.append(model)
+            try:
+                if kind == "new":
+                    resp = client.models.generate_content(model=model, contents=[PROMPT, prepared])
+                else:
+                    resp = client.GenerativeModel(model).generate_content([PROMPT, prepared])
+                st.session_state["_gemini_working_model"] = model
+                return (getattr(resp, "text", "") or "").strip()
+            except Exception as e:
+                if _is_auth_error(e):
+                    raise RuntimeError(_friendly_error(e))
+                last_err = e
+                continue
+        return None
+
+    res = _try_list(models)
+    if res is not None:
+        return res
+
+    # ถ้ารุ่นเริ่มต้นหาไม่เจอ (404) ให้ดึงรายชื่อรุ่นที่เปิดใช้จริงจาก API มาลองอัตโนมัติ
+    discovered = _discover_models(kind, client)
+    if discovered:
+        res = _try_list(discovered)
+        if res is not None:
+            return res
+
+    raise RuntimeError(_friendly_error(last_err or RuntimeError("ไม่ทราบสาเหตุ"), tried))
 
 
 def parse_amount(text: str):
