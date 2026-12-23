@@ -577,11 +577,13 @@ with tab1:
                 if pending_x_key:
                     st.session_state[pending_x_key] = True
                 ecols = st.columns(max(len(G.extras), 1))
+                chosen_keys = set()
                 for ecol, (xk, xlabel, xamt) in zip(ecols, G.extras):
                     if ecol.checkbox(f"{xlabel} (+{fmt(xamt)})", key=K(f"x_{game}_{xk}")):
                         sel_extras.append((xlabel, xamt))
-                        if xk in lg.TOPUP_EXTRAS:
-                            topup += xamt
+                        chosen_keys.add(xk)
+                in_amounts = [float(i.amount) for i in in_infos if i.amount]
+                topup = lg.calc_topup(G.extras, chosen_keys, in_amounts)
                 loyal = st.checkbox(f"🎁 ลดราคาลูกค้าเก่า (-{fmt(lg.LOYAL_DISCOUNT)} จากค่ากลาง)",
                                     key=K("loyal"),
                                     help="ติ๊กแล้วระบบหักค่ากลางลงทันที เช่น ค่ากลาง 60 → เก็บ 40")
@@ -598,9 +600,16 @@ with tab1:
                 )
                 note = st.text_input("📌 ชื่อลูกค้า / รหัสไอดี", key=K("note"), max_chars=200,
                                      placeholder=f"เช่น {game} บัญชีคุณบาส")
-                calc = lg.compute_middleman(income, sum(a for _, a in sel_extras), include_fee,
-                                            out_amount, game, topup,
-                                            lg.LOYAL_DISCOUNT if loyal else 0.0)
+                extras_total = sum(a for _, a in sel_extras)
+                loyal_disc = lg.LOYAL_DISCOUNT if loyal else 0.0
+                calc = lg.compute_middleman(income, extras_total, include_fee,
+                                            out_amount, game, topup, loyal_disc)
+                # ถ้าสลิปเดียวรวมยอด +5 มาแล้ว (เช่น 665/600) แต่ถูกติ๊กเป็น topup -> ใช้แบบไม่บวกซ้ำเมื่อยอดตรงพอดี
+                if calc.from_slip and topup > 0 and calc.diff is not None and calc.diff > 0:
+                    c_no_topup = lg.compute_middleman(income, extras_total, include_fee,
+                                                      out_amount, game, 0.0, loyal_disc)
+                    if c_no_topup.diff is not None and abs(c_no_topup.diff) < 0.01:
+                        calc = c_no_topup
                 # ติ๊กบริการเสริมให้อัตโนมัติเมื่อส่วนต่างตรงกับเรท (เช่น ส่วนต่าง +40 ตรงกับ โยกเฟส/โยกเมล)
                 if calc.from_slip and calc.diff and calc.diff > 0:
                     auto_sig = (round(income, 2), round(out_amount, 2), include_fee, game, loyal)

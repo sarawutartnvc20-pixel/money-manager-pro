@@ -43,9 +43,9 @@ GAMES: dict[str, Game] = {
         "FC Mobile", "⚽", "#2a78d6",
         tiers=((1490, 60), (2490, 80), (3990, 100), (5990, 120), (7990, 140), (9999, 160)),
         percent=0.02,   # 10,000 ขึ้นไป คิด 2%
-        extras=(("yok", "🔄 โยกเฟส/โยกเมล", YOK_FEE), ("nonote", "✍️ ลืมเขียนโน๊ต", NO_NOTE_FEE)),
+        extras=(("yok", "🔄 โยกเฟส/โยกเมล", YOK_FEE), ("wallet", "👛 โอนวอเลท", 10.0), ("nonote", "✍️ ลืมเขียนโน๊ต", NO_NOTE_FEE)),
         exchange_rates=(60, 200),
-        exchange_extras=(("yok", "🔄 โยกเฟส/โยกเมล", YOK_FEE), ("nonote", "✍️ ลืมเขียนโน๊ต", NO_NOTE_FEE)),
+        exchange_extras=(("yok", "🔄 โยกเฟส/โยกเมล", YOK_FEE), ("wallet", "👛 โอนวอเลท", 10.0), ("nonote", "✍️ ลืมเขียนโน๊ต", NO_NOTE_FEE)),
     ),
     "eFootball": Game(
         "eFootball", "🎮", "#e8590c",
@@ -178,6 +178,20 @@ class Calc:
 
 def extras_of(is_yok: bool, is_no_note: bool) -> float:
     return (YOK_FEE if is_yok else 0.0) + (NO_NOTE_FEE if is_no_note else 0.0)
+
+
+def calc_topup(extras_def: tuple, selected_keys, in_amounts: list[float] | tuple[float, ...] = ()) -> float:
+    """คำนวณยอดบริการเสริมที่ต้องบวกเพิ่มนอกเหนือจากยอดเงินเข้า (เช่น +5 ลืมเขียนโน๊ต)
+    ถ้ามีสลิปเข้าหลายใบ และมีใบที่ยอดตรงกับค่าบริการเสริมนั้นอยู่แล้ว (เช่น [660, 5])
+    แปลว่ารวมอยู่ในยอดเงินเข้าแล้ว -> ไม่บวกซ้ำ"""
+    amts = [float(a) for a in in_amounts if a]
+    total = 0.0
+    for xk, _, xa in extras_def:
+        if xk in selected_keys and xk in TOPUP_EXTRAS:
+            if len(amts) >= 2 and any(abs(a - float(xa)) < 0.01 for a in amts):
+                continue
+            total += float(xa)
+    return total
 
 
 def compute_middleman(income: float, extras: float, includes_fee: bool,
