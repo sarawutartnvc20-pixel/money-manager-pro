@@ -572,6 +572,10 @@ with tab1:
                           "รวมแล้ว: หักค่ากลาง/ค่าบริการเสริมออกก่อนแล้วค่อยเทียบเรท (620 → 600 → เรท 20)"),
                 )
                 include_fee = mode == "include"
+                # ต้องตั้งค่า checkbox ผ่าน pending key ก่อนสร้าง widget กัน StreamlitWidgetAlreadyInstantiatedError
+                pending_x_key = st.session_state.pop(K("_pending_auto_extra_key"), None)
+                if pending_x_key:
+                    st.session_state[pending_x_key] = True
                 ecols = st.columns(max(len(G.extras), 1))
                 for ecol, (xk, xlabel, xamt) in zip(ecols, G.extras):
                     if ecol.checkbox(f"{xlabel} (+{fmt(xamt)})", key=K(f"x_{game}_{xk}")):
@@ -608,7 +612,7 @@ with tab1:
                             None,
                         )
                         if matched_xk is not None:
-                            st.session_state[K(f"x_{game}_{matched_xk}")] = True
+                            st.session_state[K("_pending_auto_extra_key")] = K(f"x_{game}_{matched_xk}")
                             st.session_state[K("_auto_extra_sig")] = auto_sig
                             st.rerun()
 
