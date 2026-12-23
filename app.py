@@ -597,6 +597,20 @@ with tab1:
                 calc = lg.compute_middleman(income, sum(a for _, a in sel_extras), include_fee,
                                             out_amount, game, topup,
                                             lg.LOYAL_DISCOUNT if loyal else 0.0)
+                # ติ๊กบริการเสริมให้อัตโนมัติเมื่อส่วนต่างตรงกับเรท (เช่น ส่วนต่าง +40 ตรงกับ โยกเฟส/โยกเมล)
+                if calc.from_slip and calc.diff and calc.diff > 0:
+                    auto_sig = (round(income, 2), round(out_amount, 2), include_fee, game, loyal)
+                    if st.session_state.get(K("_auto_extra_sig")) != auto_sig:
+                        chosen_keys = {xk for xk, xl, _ in G.extras if st.session_state.get(K(f"x_{game}_{xk}"))}
+                        matched_xk = next(
+                            (xk for xk, _xl, xa in G.extras
+                             if xk not in chosen_keys and abs(calc.diff - xa) < 0.01),
+                            None,
+                        )
+                        if matched_xk is not None:
+                            st.session_state[K(f"x_{game}_{matched_xk}")] = True
+                            st.session_state[K("_auto_extra_sig")] = auto_sig
+                            st.rerun()
 
             elif service == "การแลกไอดี":
                 exchange_rate = st.radio("เรทค่าแลกไอดี", list(G.exchange_rates), horizontal=True,
