@@ -7,20 +7,22 @@ import streamlit as st
 logger = logging.getLogger(__name__)
 logging.getLogger("gspread").setLevel(logging.ERROR)
 
-# ลำดับคอลัมน์มาตรฐาน 12 คอลัมน์ (คงเดิม เพื่อไม่ให้สูตรภาษีใน Google Sheets พัง)
+# ลำดับคอลัมน์มาตรฐาน 13 คอลัมน์ (คงเดิม เพื่อไม่ให้สูตรภาษีใน Google Sheets พัง)
 COL_MAP = {
     "ID": 0, "วันที่": 1, "ประเภท": 2, "รายละเอียด": 3,
     "ยอดเข้า": 4, "ยอดออก": 5, "กำไร": 6,
     "สถานะโอนออก": 7, "สลิปเข้า": 8, "สลิปเข้า 2": 9, "สลิปออก": 10,
-    "เกม": 11   # คอลัมน์ L เพิ่มใหม่ (ต่อท้ายของเดิม สูตรภาษีที่อ้างคอลัมน์ A–K ไม่กระทบ)
+    "เกม": 11,        # คอลัมน์ L (ต่อท้ายของเดิม สูตรภาษีที่อ้างคอลัมน์ A–K ไม่กระทบ)
+    "รหัสสลิป": 12,   # คอลัมน์ M เก็บเลขอ้างอิง/hash สลิปสำหรับกันลงซ้ำ
 }
-TEXT_COLS = ["วันที่", "ประเภท", "รายละเอียด", "สถานะโอนออก", "สลิปเข้า", "สลิปเข้า 2", "สลิปออก", "เกม"]
-EXPORT_TEXT_COLS = ["ประเภท", "รายละเอียด", "สถานะโอนออก", "สลิปเข้า", "สลิปเข้า 2", "สลิปออก", "เกม"]
+TEXT_COLS = ["วันที่", "ประเภท", "รายละเอียด", "สถานะโอนออก", "สลิปเข้า", "สลิปเข้า 2", "สลิปออก", "เกม", "รหัสสลิป"]
+EXPORT_TEXT_COLS = ["ประเภท", "รายละเอียด", "สถานะโอนออก", "สลิปเข้า", "สลิปเข้า 2", "สลิปออก", "เกม", "รหัสสลิป"]
 MONTHLY_SHEET = "สรุปรายเดือน"
+EXTRA_HEADERS = ((12, "เกม"), (13, "รหัสสลิป"))
 
 # ใช้ RLock เพื่อป้องกันการเขียนชนกันภายในแอปเดียวกัน
 _lock = threading.RLock()
-_header_checked = False
+_headers_checked = False
 
 
 def safe_text(v):
@@ -156,23 +158,34 @@ def append_row(row_dict: dict):
 
             # คำนวณแถวถัดไปเองจากคอลัมน์ A (ไม่เชื่อ tableRange ของ append_row ซึ่งเคยเขียนทับแถวเดิม)
             next_row = max(len(col_a) + 1, 2)
-            sh.update(range_name=f"A{next_row}:L{next_row}", values=[values],
+            sh.update(range_name=f"A{next_row}:M{next_row}", values=[values],
                       value_input_option="USER_ENTERED")
-            global _header_checked
-            if not _header_checked:
-                try:   # ใส่หัวคอลัมน์ L ให้อัตโนมัติถ้ายังไม่มี (เช็กครั้งเดียวต่อรอบเซิร์ฟเวอร์)
-                    header_row = sh.row_values(1)
-                    if len(header_row) < 12 or not str(header_row[11] or "").strip():
-                        sh.update_cell(1, 12, "เกม")
-                    _header_checked = True
-                except Exception:
-                    logger.warning("เพิ่มหัวคอลัมน์ 'เกม' ไม่สำเร็จ")
+            _ensure_extra_headers(sh)
             return new_id
         except Exception as e:
             _fail("บันทึกลง Google Sheets ไม่สำเร็จ", e)
             return None
         finally:
             clear_cache()
+
+
+def _ensure_extra_headers(sh):
+    """ใส่หัวคอลัมน์ L ('เกม') และ M ('รหัสสลิป') ให้อัตโนมัติครั้งเดียวต่อรอบโปรเซส"""
+    global _headers_checked
+    if _headers_checked:
+        return
+    try:
+        header = sh.row_values(1)
+        updates = []
+        for col_num, title in EXTRA_HEADERS:
+            if len(header) < col_num or not str(header[col_num - 1] or "").strip():
+                col_letter = chr(ord("A") + col_num - 1)
+                updates.append({"range": f"{col_letter}1", "values": [[title]]})
+        if updates:
+            sh.batch_update(updates, value_input_option="USER_ENTERED")
+        _headers_checked = True
+    except Exception:
+        logger.warning("เพิ่มหัวคอลัมน์เสริมไม่สำเร็จ")
 
 
 def _find_row(sh, row_id: int, row_num=None):
@@ -196,45 +209,30 @@ def _find_row(sh, row_id: int, row_num=None):
 
 
 def update_cell(row_id: int, column_name: str, value, row_num=None) -> bool:
+    return update_cells(row_id, {column_name: value}, row_num=row_num)
+
+
+def update_cells(row_id: int, updates: dict, row_num=None) -> bool:
+    """อัปเดตหลายคอลัมน์ในแถวเดียวกันด้วย batch_update (ยิง API รอบเดียว)"""
     with _lock:
         sh = get_gsheet()
-        col_index = COL_MAP.get(column_name)
-        if sh is None or col_index is None:
+        valid = [(COL_MAP[k], v) for k, v in updates.items() if k in COL_MAP]
+        if sh is None or not valid:
             return False
         try:
             i = _find_row(sh, row_id, row_num)
             if i is None:
                 return False
-            sh.update_cell(i, col_index + 1, "" if value is None else safe_text(value))
-            return True
-        except Exception as e:
-            _fail("อัปเดตข้อมูลไม่สำเร็จ", e)
-            return False
-        finally:
-            clear_cache()
-
-
-def update_row_fields(row_id: int, updates: dict, row_num=None) -> bool:
-    """อัปเดตหลายคอลัมน์ของแถวเดียวพร้อมกันด้วย batch_update (ลดการยิง API)"""
-    with _lock:
-        sh = get_gsheet()
-        if sh is None or not updates:
-            return False
-        try:
-            i = _find_row(sh, row_id, row_num)
-            if i is None:
-                return False
-            batch = []
-            for col_name, val in updates.items():
-                col_index = COL_MAP.get(col_name)
-                if col_index is None:
-                    continue
+            data = []
+            need_headers = False
+            for col_index, value in valid:
                 col_letter = chr(ord("A") + col_index)
-                clean_val = "" if val is None else safe_text(val)
-                batch.append({"range": f"{col_letter}{i}", "values": [[clean_val]]})
-            if not batch:
-                return False
-            sh.batch_update(batch, value_input_option="USER_ENTERED")
+                data.append({"range": f"{col_letter}{i}", "values": [["" if value is None else safe_text(value)]]})
+                if col_index + 1 >= 12:
+                    need_headers = True
+            sh.batch_update(data, value_input_option="USER_ENTERED")
+            if need_headers:
+                _ensure_extra_headers(sh)
             return True
         except Exception as e:
             _fail("อัปเดตข้อมูลไม่สำเร็จ", e)
@@ -269,8 +267,7 @@ def write_monthly_summary(rows: list) -> bool:
             try:
                 ws = spreadsheet.worksheet(MONTHLY_SHEET)
             except gspread.WorksheetNotFound:
-                ncols = max(10, len(rows[0]) if rows else 10)
-                ws = spreadsheet.add_worksheet(title=MONTHLY_SHEET, rows=200, cols=ncols)
+                ws = spreadsheet.add_worksheet(title=MONTHLY_SHEET, rows=200, cols=10)
             ws.clear()
             ws.update(range_name="A1", values=rows, value_input_option="USER_ENTERED")
             return True

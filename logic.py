@@ -59,7 +59,7 @@ DEFAULT_GAME = "FC Mobile"      # รายการเก่าที่ยั�
 FEE_TIERS = GAMES[DEFAULT_GAME].tiers
 PERCENT_RATE = GAMES[DEFAULT_GAME].percent
 
-SERVICES = ["รับกลางไอดี", "การแลกไอดี", "เช่าจอดูบอล"]
+SERVICES = ["รับกลางไอดี", "การแลกไอดี", "เช่าจอดูบอล", "คิวเล่นเกม GTA VI"]
 
 TH_MONTHS = ["ม.ค.", "ก.พ.", "มี.ค.", "เม.ย.", "พ.ค.", "มิ.ย.",
              "ก.ค.", "ส.ค.", "ก.ย.", "ต.ค.", "พ.ย.", "ธ.ค."]
@@ -299,7 +299,7 @@ def with_dates(df: pd.DataFrame) -> pd.DataFrame:
 
 GAME_SERVICES = ("รับกลางไอดี", "การแลกไอดี")     # บริการที่แยกตามเกม
 EX_PREFIX = "แลก · "
-CATEGORIES = list(GAMES) + [EX_PREFIX + g for g in GAMES] + ["เช่าจอดูบอล"]
+CATEGORIES = list(GAMES) + [EX_PREFIX + g for g in GAMES] + ["เช่าจอดูบอล", "คิวเล่นเกม GTA VI"]
 
 
 def category_of(service: str, game: str) -> str:
@@ -316,7 +316,7 @@ def category_label(cat: str) -> str:
         return f"💎 รับกลาง · {cat}"
     if cat.startswith(EX_PREFIX):
         return f"🔄 แลกไอดี · {cat[len(EX_PREFIX):]}"
-    return {"เช่าจอดูบอล": "⚽ เช่าจอดูบอล"}.get(cat, f"• {cat}" if cat else "• อื่น ๆ")
+    return {"เช่าจอดูบอล": "⚽ เช่าจอดูบอล", "คิวเล่นเกม GTA VI": "🚗 คิวเล่นเกม GTA VI"}.get(cat, f"• {cat}" if cat else "• อื่น ๆ")
 
 
 EX_COLORS = {"FC Mobile": "#6250d6", "eFootball": "#c2255c"}
@@ -327,7 +327,7 @@ def category_color(cat: str) -> str:
         return GAMES[cat].color
     if cat.startswith(EX_PREFIX):
         return EX_COLORS.get(cat[len(EX_PREFIX):], "#6250d6")
-    return {"เช่าจอดูบอล": "#1baf7a"}.get(cat, "#94a3b8")
+    return {"เช่าจอดูบอล": "#1baf7a", "คิวเล่นเกม GTA VI": "#e64980"}.get(cat, "#94a3b8")
 
 
 def th_date(d: date, weekday: bool = True, full_month: bool = False) -> str:
@@ -338,6 +338,29 @@ def th_date(d: date, weekday: bool = True, full_month: bool = False) -> str:
 
 def th_month(year: int, month: int, full: bool = True) -> str:
     return f"{(TH_MONTHS_FULL if full else TH_MONTHS)[month - 1]} {year + 543}"
+
+
+def format_ago(dt_val, now_dt: datetime | None = None) -> str:
+    """ข้อความเวลาแบบสั้นภาษาไทย เช่น '12 นาทีที่แล้ว', '3 ชม.ที่แล้ว', '2 วันที่แล้ว'"""
+    if dt_val is None or pd.isna(dt_val):
+        return ""
+    if now_dt is None:
+        now_dt = now_th()
+    ts = dt_val.to_pydatetime() if hasattr(dt_val, "to_pydatetime") else dt_val
+    diff = now_dt - ts
+    secs = int(diff.total_seconds())
+    if secs < -60:
+        return "ในอนาคต"
+    if secs < 60:
+        return "เมื่อสักครู่"
+    mins = secs // 60
+    if mins < 60:
+        return f"{mins} นาทีที่แล้ว"
+    hours = mins // 60
+    if hours < 24:
+        return f"{hours} ชม.ที่แล้ว"
+    days = hours // 24
+    return f"{days} วันที่แล้ว"
 
 
 # ------------------------------------------------------------

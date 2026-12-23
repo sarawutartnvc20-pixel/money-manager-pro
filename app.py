@@ -1,17 +1,11 @@
-import hashlib
+from datetime import datetime
 import hmac
 import html
-import io
 import os
 import time
 
 import pandas as pd
 import streamlit as st
-
-try:
-    from streamlit_paste_button import paste_image_button
-except ImportError:
-    paste_image_button = None
 
 # โมดูลภายในโปรเจกต์
 import logic as lg
@@ -126,9 +120,27 @@ header[data-testid="stHeader"] { background: transparent; }
 .mm-note.err { background: var(--mm-red-soft); color: #991b1b; border: 1px solid #fecaca; }
 
 /* ---------- Slip read chip ---------- */
-.mm-amt { display: inline-block; margin: 4px 0 8px; padding: 3px 10px; border-radius: 999px; font-size: .85rem; font-weight: 600; }
-.mm-amt.ok { background: var(--mm-green-soft); color: #166534; }
-.mm-amt.no { background: #f1f5f9; color: var(--mm-muted); font-weight: 500; }
+.mm-amt { display: inline-block; margin: 4px 0 6px; padding: 4px 10px; border-radius: 10px; font-size: .82rem; font-weight: 500; line-height: 1.45; }
+.mm-amt.ok { background: var(--mm-green-soft); color: #166534; border: 1px solid #bbf7d0; }
+.mm-amt.no { background: var(--mm-amber-soft); color: #92400e; border: 1px solid #fde68a; }
+.mm-amt.muted { background: #f1f5f9; color: var(--mm-muted); }
+
+/* ---------- Last saved tracker ---------- */
+.mm-last {
+  background: var(--mm-card); border: 1px solid var(--mm-line); border-left: 4px solid var(--mm-blue);
+  border-radius: 12px; padding: 11px 15px; margin-bottom: 10px;
+  display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap;
+}
+.mm-last .main { color: var(--mm-ink); font-size: .94rem; line-height: 1.45; }
+.mm-last .meta { color: var(--mm-muted); font-size: .84rem; margin-top: 2px; }
+.mm-last .badges { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
+.mm-badge {
+  display: inline-block; padding: 2px 9px; border-radius: 999px; font-size: .78rem; font-weight: 600; white-space: nowrap;
+}
+.mm-badge.pending { background: var(--mm-amber-soft); color: #92400e; border: 1px solid #fde68a; }
+.mm-badge.dup { background: var(--mm-red-soft); color: #991b1b; border: 1px solid #fecaca; }
+.mm-badge.ok { background: var(--mm-green-soft); color: #166534; border: 1px solid #bbf7d0; }
+.mm-badge.info { background: var(--mm-blue-soft); color: #1e40af; border: 1px solid #bfdbfe; }
 
 /* ---------- Day header (history) ---------- */
 .mm-day { display: flex; justify-content: space-between; align-items: baseline; margin: 14px 0 6px; flex-wrap: wrap; gap: 6px; }
@@ -157,19 +169,12 @@ div[data-testid="stButton"] > button, div[data-testid="stDownloadButton"] > butt
 # 2. Helpers
 # ============================================================
 IMG_TYPES = ["jpg", "jpeg", "png", "webp"]
-SERVICE_ICON = {"รับกลางไอดี": "💎", "การแลกไอดี": "🔄", "เช่าจอดูบอล": "⚽"}
-SERVICE_ACC = {"รับกลางไอดี": "#2a78d6", "การแลกไอดี": "#6250d6", "เช่าจอดูบอล": "#1baf7a"}
+SERVICE_ICON = {"รับกลางไอดี": "💎", "การแลกไอดี": "🔄", "เช่าจอดูบอล": "⚽", "คิวเล่นเกม GTA VI": "🚗"}
+SERVICE_ACC = {"รับกลางไอดี": "#2a78d6", "การแลกไอดี": "#6250d6", "เช่าจอดูบอล": "#1baf7a", "คิวเล่นเกม GTA VI": "#e64980"}
 
 
 def esc(s) -> str:
     return html.escape(str(s if s is not None else ""))
-
-
-def _pil_to_png_bytes(pil_img) -> bytes:
-    buf = io.BytesIO()
-    img = pil_img.convert("RGB") if pil_img.mode not in ("RGB", "RGBA") else pil_img
-    img.save(buf, format="PNG")
-    return buf.getvalue()
 
 
 def fmt(v, dec: bool = True) -> str:
@@ -228,6 +233,41 @@ def render_slip_item(slip_val, caption: str):
         st.caption(f"📁 {caption}: `{os.path.basename(v)}` (ไฟล์อยู่ในเครื่องเดิม)")
 
 
+def is_pending_row(status_val) -> bool:
+    return str(status_val or "").strip() == "รอโอนออก"
+
+
+def slip_chip_html(info: sr.SlipInfo) -> str:
+    if not info:
+        return ""
+    parts = []
+    if info.amount is not None:
+        parts.append(f"<b>{fmt(info.amount)} ฿</b>")
+    if info.dt_str:
+        dt_obj = info.parsed_dt
+        if dt_obj:
+            parts.append(f"{lg.th_date(dt_obj.date(), weekday=False)} {dt_obj.strftime('%H:%M')}")
+    if info.ref:
+        parts.append(f"Ref {esc(info.ref[-10:])}")
+    name = info.sender or info.receiver
+    if name:
+        parts.append(esc(name[:26]))
+    if parts:
+        return f'<div class="mm-amt ok">🤖 {" · ".join(parts)}</div>'
+    if info.error:
+        return f'<div class="mm-amt no">⚠️ {esc(info.error[:90])}</div>'
+    return '<div class="mm-amt muted">ยังไม่ได้อ่านสลิป</div>'
+
+
+def read_slip_with_spinner(f) -> sr.SlipInfo:
+    h = sr.file_hash(f)
+    cached = st.session_state.get("_slip_info_cache", {})
+    if h in cached or not sr.is_ready():
+        return sr.read_slip(f)
+    with st.spinner("🤖 AI กำลังอ่านสลิป..."):
+        return sr.read_slip(f)
+
+
 # ============================================================
 # 2.5 ล็อกอิน (ป้องกันคนนอกเปิดดู/ลบข้อมูลการเงิน)
 # ============================================================
@@ -275,14 +315,17 @@ today = now.date()
 today_tot = lg.totals(df_all[df_all["day"] == today]) if not df_all.empty else lg.totals(None)
 month_tot = lg.totals(df_all[(df_all["year"] == now.year) & (df_all["month"] == now.month)]) \
     if not df_all.empty else lg.totals(None)
+pending_count = int(df_all["สถานะโอนออก"].map(is_pending_row).sum()) if not df_all.empty else 0
+pending_chip = f'<span class="mm-chip">⏳ รอโอนออก <b>{pending_count}</b> รายการ</span>' if pending_count else ""
 
 st.markdown(
     f'<div class="mm-hero"><div><h1>💰 Money Manager Pro</h1>'
-    f'<div class="sub">รับกลางไอดี · แลกไอดี · เช่าจอดูบอล — บันทึกลง Google Sheets อัตโนมัติ</div></div>'
+    f'<div class="sub">รับกลางไอดี · แลกไอดี · เช่าจอดูบอล · คิวเล่นเกม GTA VI — บันทึกลง Google Sheets อัตโนมัติ</div></div>'
     f'<div class="chips">'
     f'<span class="mm-chip">📅 {lg.th_date(today)}</span>'
     f'<span class="mm-chip">วันนี้ <b>{fmt(today_tot["profit"])} ฿</b> · {today_tot["count"]} รายการ</span>'
     f'<span class="mm-chip">เดือนนี้ <b>{fmt(month_tot["profit"])} ฿</b></span>'
+    f'{pending_chip}'
     f'</div></div>',
     unsafe_allow_html=True,
 )
@@ -301,196 +344,194 @@ tab1, tab2, tab3 = st.tabs(["📝 บันทึกรายการ", "📅 �
 with tab1:
     nonce = st.session_state.setdefault("form_nonce", 0)
 
-    def K(name):  # key ของฟอร์ม เปลี่ยนทุกครั้งที่บันทึกเสร็จ -> ล้างฟอร์ม/สลิปอัตโนมัติ
+    def K(name):  # key ของฟอร์ม เปลี่ยนทุกครั้งที่บันทึกเสร็จ -> ล้างฟอร์ม/สลิปอัตโนมัติ (ยกเว้นบริการ/เกม/โหมด)
         return f"{name}_{nonce}"
+
+    # ---------- แถบบอกจุดที่บันทึกล่าสุด (กันลืมว่าลงถึงไหนแล้ว) ----------
+    if not df_all.empty:
+        recent_df = df_all.sort_values(["dt", "ID"], ascending=False, na_position="last").head(5)
+        last = recent_df.iloc[0]
+        last_dt = last["dt"]
+        last_when = (f"{lg.th_date(last_dt.date(), weekday=False)} {last_dt.strftime('%H:%M')}"
+                     if pd.notna(last_dt) else "ไม่ทราบวันที่")
+        last_ago = lg.format_ago(last_dt, now) if pd.notna(last_dt) else ""
+        ago_txt = f" ({last_ago})" if last_ago else ""
+        last_note = str(last["รายละเอียด"] or "").strip()
+        last_note_short = (last_note[:80] + "…") if len(last_note) > 80 else last_note
+        last_badges = []
+        if is_pending_row(last["สถานะโอนออก"]):
+            last_badges.append('<span class="mm-badge pending">⏳ รอโอนออก</span>')
+        if pending_count:
+            last_badges.append(f'<span class="mm-badge pending">ค้างโอนทั้งหมด {pending_count}</span>')
+        st.markdown(
+            f'<div class="mm-last"><div>'
+            f'<div class="main">📌 <b>บันทึกล่าสุด:</b> #{int(last["ID"])} · {esc(last_when)}{esc(ago_txt)} · '
+            f'{esc(lg.category_label(last["cat"]))} · เข้า <b>{fmt(last["ยอดเข้า"])}</b> · ออก <b>{fmt(last["ยอดออก"])}</b> · '
+            f'กำไร <b>{fmt(last["กำไร"])} ฿</b></div>'
+            f'<div class="meta">📝 {esc(last_note_short or "-")}</div>'
+            f'</div><div class="badges">{"".join(last_badges)}</div></div>',
+            unsafe_allow_html=True,
+        )
+        with st.expander(f"👀 ดู {len(recent_df)} รายการล่าสุด (ใช้เทียบกับสลิปก่อนลงต่อ)"):
+            for _, rr in recent_df.iterrows():
+                rdt = rr["dt"]
+                rwhen = (f"{lg.th_date(rdt.date(), weekday=False)} {rdt.strftime('%H:%M')}"
+                         if pd.notna(rdt) else "ไม่ทราบวันที่")
+                rp = " · ⏳ รอโอนออก" if is_pending_row(rr["สถานะโอนออก"]) else ""
+                rnote = str(rr["รายละเอียด"] or "").strip()
+                rnote = (rnote[:65] + "…") if len(rnote) > 65 else rnote
+                has_in = "🟢สลิปเข้า" if str(rr.get("สลิปเข้า", "")).strip() else "⚪ไม่มีสลิปเข้า"
+                has_out = "🔴สลิปออก" if str(rr.get("สลิปออก", "")).strip() else "⚪ไม่มีสลิปออก"
+                st.markdown(
+                    f"**#{int(rr['ID'])}** · `{rwhen}` · {lg.category_label(rr['cat'])} · "
+                    f"เข้า **{fmt(rr['ยอดเข้า'])}** · ออก **{fmt(rr['ยอดออก'])}** · กำไร **{fmt(rr['กำไร'])} ฿**{rp}  \n"
+                    f"<span style='color:#64748b;font-size:.84rem'>{esc(rnote or '-')} · {has_in} · {has_out}</span>",
+                    unsafe_allow_html=True,
+                )
+    else:
+        st.info("📌 ยังไม่มีรายการใน Google Sheets — เริ่มลงรายการแรกด้านล่างได้เลย")
 
     col_l, col_r = st.columns([1.35, 1], gap="large")
 
     with col_l:
-        # ---------- Step 1 ----------
+        # ---------- Step 1 (จำค่าบริการและเกมล่าสุดไว้หลังกดบันทึก) ----------
         with st.container(border=True):
-            step(1, "เลือกบริการ")
+            step(1, "เลือกบริการ", "จำค่าล่าสุดไว้ให้ ไม่ต้องกดเลือกใหม่ทุกรอบ")
+            if st.session_state.get("pref_service") not in lg.SERVICES:
+                st.session_state["pref_service"] = lg.SERVICES[0]
             service = st.radio(
                 "บริการ", lg.SERVICES, horizontal=True, label_visibility="collapsed",
-                format_func=lambda s: f"{SERVICE_ICON[s]} {s}", key=K("service"),
+                format_func=lambda s: f"{SERVICE_ICON[s]} {s}", key="pref_service",
             )
             game = lg.DEFAULT_GAME
             if service in lg.GAME_SERVICES:
                 st.markdown("**เลือกเกม**")
+                if st.session_state.get("pref_game") not in lg.GAMES:
+                    st.session_state["pref_game"] = lg.DEFAULT_GAME
                 game = st.radio("เกม", list(lg.GAMES), horizontal=True, label_visibility="collapsed",
-                                format_func=lambda g: f"{lg.GAMES[g].icon} {g}", key=K("game"))
+                                format_func=lambda g: f"{lg.GAMES[g].icon} {g}", key="pref_game")
             G = lg.GAMES[game]
 
-        # ---------- Step 2 ----------
+        # ---------- Step 2 (อัปโหลดสลิป + AI อ่านยอด/วันเวลา/ชื่อ/Ref + กันลงซ้ำ) ----------
         with st.container(border=True):
-            step(2, "อัปโหลดสลิป", "ไม่บังคับ — แนบไว้เป็นหลักฐาน")
-            has_out = service != "เช่าจอดูบอล"
+            ai_hint = "AI อ่านยอด/วันเวลา/Ref ให้อัตโนมัติ" if sr.is_ready() else "ยังไม่ได้ตั้ง GEMINI_API_KEY (ยังเช็กไฟล์ซ้ำได้)"
+            step(2, "อัปโหลดสลิป", ai_hint)
+            has_out = service in lg.GAME_SERVICES
             slot_in, slot_out = (st.columns(2) if has_out else (st.container(), None))
 
+            in_infos = []
             with slot_in:
                 st.markdown("**💚 สลิปเงินเข้า** <span class='mm-tag'>สูงสุด 2 ใบ</span>", unsafe_allow_html=True)
-                pasted_in = st.session_state.setdefault(K("pasted_in"), [])
-                if paste_image_button is not None:
-                    pin_nonce = st.session_state.setdefault(K("pin_nonce"), 0)
-                    p_in = paste_image_button(
-                        label="📋 วางสลิปเข้า (Ctrl+V)",
-                        text_color="#ffffff",
-                        background_color="#16a34a",
-                        hover_background_color="#15803d",
-                        errors="ignore",
-                        key=K(f"paste_in_{pin_nonce}"),
-                    )
-                    if p_in.image_data is not None:
-                        png_b = _pil_to_png_bytes(p_in.image_data)
-                        ph = hashlib.md5(png_b).hexdigest()
-                        if ph != st.session_state.get(K("last_pin_hash")):
-                            st.session_state[K("last_pin_hash")] = ph
-                            if len(pasted_in) < 2:
-                                pasted_in.append(png_b)
-                            else:
-                                pasted_in[-1] = png_b
-                            st.session_state[K("pasted_in")] = pasted_in
-                    if pasted_in and st.button("🗑️ ล้างสลิปเข้าที่วาง", key=K("clr_pin")):
-                        st.session_state[K("pasted_in")] = []
-                        st.session_state[K("pin_nonce")] = pin_nonce + 1
-                        st.session_state.pop(K("last_pin_hash"), None)
-                        st.session_state.pop(K("in_sig"), None)
-                        st.rerun()
-
-                uploaded_in = st.file_uploader("สลิปเงินเข้า", type=IMG_TYPES, accept_multiple_files=True,
-                                               key=K("in_files"), label_visibility="collapsed") or []
-                in_files = list(uploaded_in) + [io.BytesIO(b) for b in pasted_in]
+                in_files = st.file_uploader("สลิปเงินเข้า", type=IMG_TYPES, accept_multiple_files=True,
+                                            key=K("in_files"), label_visibility="collapsed") or []
                 if len(in_files) > 2:
                     st.warning("ใช้ได้สูงสุด 2 ใบ ระบบจะใช้ 2 ใบแรก")
                     in_files = in_files[:2]
-                in_amounts = []
-                in_hashes = []
                 for idx, f in enumerate(in_files):
+                    info = read_slip_with_spinner(f)
+                    in_infos.append(info)
                     st.image(f, width=170)
-                    h = sr.file_hash(f)
-                    in_hashes.append(h)
-                    if sr.is_ready():
-                        with st.spinner("🤖 กำลังอ่านยอดสลิปเงินเข้า..."):
-                            amt, err = sr.read_amount(f)
-                        if amt is not None:
-                            in_amounts.append(amt)
-                            st.markdown(f'<span class="mm-amt ok">🤖 อ่านได้ {fmt(amt)} ฿</span>', unsafe_allow_html=True)
-                        else:
-                            st.markdown(f'<span class="mm-amt no">⚠️ {esc(err or "อ่านยอดไม่ได้")}</span>', unsafe_allow_html=True)
-                            if st.button("🔄 อ่านใหม่", key=K(f"retry_in_{idx}_{h[:8]}")):
-                                sr.forget(f)
-                                st.session_state.pop(K("in_sig"), None)
-                                st.rerun()
-
-                in_sig = tuple(in_hashes)
-                if in_sig != st.session_state.get(K("in_sig")):
-                    st.session_state[K("in_sig")] = in_sig
-                    if in_amounts:
-                        st.session_state[K("income")] = round(sum(in_amounts), 2)
+                    st.markdown(slip_chip_html(info), unsafe_allow_html=True)
+                    if sr.is_ready() and st.button("🔄 อ่านใหม่", key=K(f"re_in_{idx}_{info.short_hash}")):
+                        sr.forget(f)
+                        st.session_state.pop(K("_auto_in_sig"), None)
+                        st.rerun()
 
             out_file = None
+            out_info = None
             if has_out:
                 with slot_out:
                     st.markdown("**❤️ สลิปเงินออก** <span class='mm-tag'>ถ้าโอนให้ผู้ขายแล้ว</span>",
                                 unsafe_allow_html=True)
-                    pasted_out = st.session_state.get(K("pasted_out"))
-                    if paste_image_button is not None:
-                        pout_nonce = st.session_state.setdefault(K("pout_nonce"), 0)
-                        p_out = paste_image_button(
-                            label="📋 วางสลิปออก (Ctrl+V)",
-                            text_color="#ffffff",
-                            background_color="#dc2626",
-                            hover_background_color="#b91c1c",
-                            errors="ignore",
-                            key=K(f"paste_out_{pout_nonce}"),
-                        )
-                        if p_out.image_data is not None:
-                            png_b = _pil_to_png_bytes(p_out.image_data)
-                            ph = hashlib.md5(png_b).hexdigest()
-                            if ph != st.session_state.get(K("last_pout_hash")):
-                                st.session_state[K("last_pout_hash")] = ph
-                                pasted_out = png_b
-                                st.session_state[K("pasted_out")] = pasted_out
-                        if pasted_out and st.button("🗑️ ล้างสลิปออกที่วาง", key=K("clr_pout")):
-                            st.session_state.pop(K("pasted_out"), None)
-                            st.session_state[K("pout_nonce")] = pout_nonce + 1
-                            st.session_state.pop(K("last_pout_hash"), None)
-                            st.session_state.pop(K("out_sig"), None)
+                    out_file = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
+                                                label_visibility="collapsed")
+                    if out_file:
+                        out_info = read_slip_with_spinner(out_file)
+                        st.image(out_file, width=170)
+                        st.markdown(slip_chip_html(out_info), unsafe_allow_html=True)
+                        if sr.is_ready() and st.button("🔄 อ่านใหม่", key=K(f"re_out_{out_info.short_hash}")):
+                            sr.forget(out_file)
+                            st.session_state.pop(K("_auto_out_sig"), None)
                             st.rerun()
 
-                    uploaded_out = st.file_uploader("สลิปเงินออก", type=IMG_TYPES, key=K("out_file"),
-                                                    label_visibility="collapsed")
-                    out_file = uploaded_out or (io.BytesIO(pasted_out) if pasted_out else None)
-                    out_sig = ""
-                    out_amt = None
-                    if out_file:
-                        st.image(out_file, width=170)
-                        out_sig = sr.file_hash(out_file)
-                        if sr.is_ready():
-                            with st.spinner("🤖 กำลังอ่านยอดสลิปเงินออก..."):
-                                out_amt, out_err = sr.read_amount(out_file)
-                            if out_amt is not None:
-                                st.markdown(f'<span class="mm-amt ok">🤖 อ่านได้ {fmt(out_amt)} ฿</span>', unsafe_allow_html=True)
-                            else:
-                                st.markdown(f'<span class="mm-amt no">⚠️ {esc(out_err or "อ่านยอดไม่ได้")}</span>', unsafe_allow_html=True)
-                                if st.button("🔄 อ่านใหม่", key=K(f"retry_out_{out_sig[:8]}")):
-                                    sr.forget(out_file)
-                                    st.session_state.pop(K("out_sig"), None)
-                                    st.rerun()
+            # ตั้งค่าเริ่มต้นก่อน widget Step 3 ถูกสร้าง
+            st.session_state.setdefault(K("income"), 0.0)
+            st.session_state.setdefault(K("out_amount"), 0.0)
+            st.session_state.setdefault(K("tx_date"), today)
+            st.session_state.setdefault(K("tx_time"), now.time().replace(second=0, microsecond=0))
+            st.session_state.setdefault(K("note"), "")
+            st.session_state.setdefault(K("tx_dt_src"), "")
+            st.session_state.setdefault(K("auto_note_val"), "")
 
-                    if out_sig != st.session_state.get(K("out_sig")):
-                        st.session_state[K("out_sig")] = out_sig
-                        if out_amt is not None:
-                            st.session_state[K("out_amount")] = round(out_amt, 2)
+            in_sig = tuple((i.short_hash, i.amount, i.dt_str, i.sender) for i in in_infos)
+            if in_sig and in_sig != st.session_state.get(K("_auto_in_sig")):
+                amounts_in = [i.amount for i in in_infos if i.amount]
+                if amounts_in:
+                    st.session_state[K("income")] = round(sum(amounts_in), 2)
+                dts_in = sorted([i.parsed_dt for i in in_infos if i.parsed_dt])
+                if dts_in:
+                    st.session_state[K("tx_date")] = dts_in[0].date()
+                    st.session_state[K("tx_time")] = dts_in[0].time().replace(second=0, microsecond=0)
+                    st.session_state[K("tx_dt_src")] = "ดึงวัน-เวลาจากสลิปเงินเข้าอัตโนมัติ (แก้ได้)"
+                sender_name = next((i.sender for i in in_infos if i.sender), "")
+                cur_note = str(st.session_state.get(K("note"), "")).strip()
+                prev_auto = str(st.session_state.get(K("auto_note_val"), "")).strip()
+                if sender_name and (not cur_note or cur_note == prev_auto):
+                    st.session_state[K("note")] = sender_name
+                    st.session_state[K("auto_note_val")] = sender_name
+                st.session_state[K("_auto_in_sig")] = in_sig
+            elif not in_sig:
+                st.session_state.pop(K("_auto_in_sig"), None)
 
-            if not sr.is_ready() and (in_files or out_file):
-                st.caption("💡 ตั้งค่า `GEMINI_API_KEY` ใน Secrets เพื่อให้อ่านยอดจากสลิปอัตโนมัติ")
+            out_sig = (out_info.short_hash, out_info.amount, out_info.dt_str) if out_info else None
+            if out_sig and out_sig != st.session_state.get(K("_auto_out_sig")):
+                if out_info.amount:
+                    st.session_state[K("out_amount")] = round(out_info.amount, 2)
+                has_in_dt = any(i.parsed_dt for i in in_infos)
+                if not has_in_dt and out_info.parsed_dt:
+                    st.session_state[K("tx_date")] = out_info.parsed_dt.date()
+                    st.session_state[K("tx_time")] = out_info.parsed_dt.time().replace(second=0, microsecond=0)
+                    st.session_state[K("tx_dt_src")] = "ดึงวัน-เวลาจากสลิปเงินออกอัตโนมัติ (แก้ได้)"
+                st.session_state[K("_auto_out_sig")] = out_sig
+            elif not out_sig:
+                st.session_state.pop(K("_auto_out_sig"), None)
 
-            # Auto-tick ค่าบริการเสริม (เช่น โยกเฟส/โยกเมล +40) เมื่อยอดสลิปเข้า-ออกตรงเป๊ะ
-            if service == "รับกลางไอดี":
-                cur_in = float(st.session_state.get(K("income"), 0.0) or 0.0)
-                cur_out = float(st.session_state.get(K("out_amount"), 0.0) or 0.0)
-                auto_sig = (in_sig, st.session_state.get(K("out_sig"), ""), game, round(cur_in, 2), round(cur_out, 2))
-                if cur_in > 0 and cur_out > 0 and auto_sig != st.session_state.get(K("auto_tick_sig")):
-                    st.session_state[K("auto_tick_sig")] = auto_sig
-                    cur_inc = st.session_state.get(K("fee_mode"), "exclude") == "include"
-                    cur_disc = lg.LOYAL_DISCOUNT if st.session_state.get(K("loyal"), False) else 0.0
-                    base_c = lg.compute_middleman(cur_in, 0.0, cur_inc, cur_out, game, 0.0, cur_disc)
-                    if base_c.diff is not None and abs(base_c.diff) >= 0.01:
-                        matched_label = None
-                        for xk, xlabel, xamt in G.extras:
-                            if xk in lg.TOPUP_EXTRAS:
-                                continue
-                            test_c = lg.compute_middleman(cur_in, xamt, cur_inc, cur_out, game, 0.0, cur_disc)
-                            if test_c.diff is not None and abs(test_c.diff) < 0.01:
-                                st.session_state[K(f"x_{game}_{xk}")] = True
-                                matched_label = f"{xlabel} (+{fmt(xamt)})"
-                                break
-                        st.session_state[K("auto_ticked")] = matched_label
-                    else:
-                        if st.session_state.get(K("auto_ticked")):
-                            for xk, _, _ in G.extras:
-                                if xk not in lg.TOPUP_EXTRAS:
-                                    st.session_state[K(f"x_{game}_{xk}")] = False
-                            st.session_state[K("auto_ticked")] = None
+            all_infos = in_infos + ([out_info] if out_info else [])
+            dup_matches = sr.find_duplicates(df_all, all_infos)
+            if dup_matches:
+                dup_lines = []
+                for m in dup_matches[:5]:
+                    dup_lines.append(
+                        f"• **#{m['id']}** · `{m['date']}` · {esc(m['service'])}"
+                        f"{(' · ' + esc(m['game'])) if m['game'] else ''} · เข้า {fmt(m['income'])} ฿ "
+                        f"({esc(m['reason'])})"
+                    )
+                st.error("⚠️ **ตรวจพบสลิปที่อาจเคยบันทึกไปแล้วใน Google Sheets!**\n\n" + "\n".join(dup_lines))
 
         # ---------- Step 3 ----------
         with st.container(border=True):
-            step(3, "ยอดเงิน & รายละเอียด")
-            st.session_state.setdefault(K("income"), 0.0)
-            st.session_state.setdefault(K("out_amount"), 0.0)
+            step(3, "วัน-เวลา · ยอดเงิน & รายละเอียด")
+            dc1, dc2 = st.columns([1.2, 1])
+            tx_date = dc1.date_input("📅 วันที่ทำรายการ", key=K("tx_date"), format="DD/MM/YYYY")
+            tx_time = dc2.time_input("🕒 เวลา", key=K("tx_time"), step=60)
+            dt_src = st.session_state.get(K("tx_dt_src"), "")
+            st.caption(f"✨ {dt_src}" if dt_src else "💡 ค่าเริ่มต้นเป็นเวลาตอนนี้ — เปลี่ยนได้เวลาลงย้อนหลัง")
+
             sel_extras = []
             topup = 0.0          # ค่าเสริมที่ลูกค้าโอนเพิ่ม (ลืมเขียนโน๊ต) -> บวกเข้ากำไร
             include_fee = False
             exchange_rate = 0
             out_amount = 0.0
+            payout_status = "โอนแล้ว"
 
             if service == "รับกลางไอดี":
                 income = st.number_input("💰 ยอดเงินเข้าทั้งหมด (บาท)", min_value=0.0, step=10.0,
                                          format="%.2f", key=K("income"))
+                if st.session_state.get("pref_fee_mode") not in ("exclude", "include"):
+                    st.session_state["pref_fee_mode"] = "exclude"
                 mode = st.radio(
                     "ยอดที่ลูกค้าโอนมา",
-                    ["exclude", "include"], horizontal=True, key=K("fee_mode"),
+                    ["exclude", "include"], horizontal=True, key="pref_fee_mode",
                     format_func=lambda m: "ยังไม่รวมค่ากลาง" if m == "exclude" else "รวมค่ากลางแล้ว",
                     help=("ยังไม่รวม: เทียบเรทจากยอดที่โอนมาเลย (1,491 → เรท 80)\n\n"
                           "รวมแล้ว: หักค่ากลาง/ค่าบริการเสริมออกก่อนแล้วค่อยเทียบเรท (1,500 → 1,440 → เรท 60)")
@@ -510,6 +551,15 @@ with tab1:
                                     help="ติ๊กแล้วระบบหักค่ากลางลงทันที เช่น ค่ากลาง 60 → เก็บ 40")
                 out_amount = st.number_input("💸 ยอดโอนออกจริง (ใส่ 0 ถ้ายังไม่ได้โอน ระบบจะคำนวณให้)",
                                              min_value=0.0, step=10.0, format="%.2f", key=K("out_amount"))
+                auto_paid = bool(out_file is not None or out_amount > 0)
+                if st.session_state.get(K("_prev_auto_paid")) != auto_paid:
+                    st.session_state[K("payout_status")] = "โอนแล้ว" if auto_paid else "รอโอนออก"
+                    st.session_state[K("_prev_auto_paid")] = auto_paid
+                payout_status = st.radio(
+                    "สถานะการโอนออก", ["โอนแล้ว", "รอโอนออก"], horizontal=True,
+                    key=K("payout_status"),
+                    format_func=lambda s: "✅ โอนแล้ว" if s == "โอนแล้ว" else "⏳ รอโอนออก",
+                )
                 note = st.text_input("📌 ชื่อลูกค้า / รหัสไอดี", key=K("note"), max_chars=200,
                                      placeholder=f"เช่น {game} บัญชีคุณบาส")
                 calc = lg.compute_middleman(income, sum(a for _, a in sel_extras), include_fee,
@@ -533,8 +583,9 @@ with tab1:
             else:
                 income = st.number_input("💰 ยอดเงินเข้าทั้งหมด (บาท)", min_value=0.0, step=10.0,
                                          format="%.2f", key=K("income"))
-                note = st.text_input("📌 ช่องที่เช่า / แมตช์", key=K("note"), max_chars=200,
-                                     placeholder="เช่น พรีเมียร์ลีก บัญชีคุณเอ")
+                note_label = "📌 ชื่อลูกค้า / คิวที่เล่น" if service == "คิวเล่นเกม GTA VI" else "📌 ช่องที่เช่า / แมตช์"
+                note_ph = "เช่น คิว 1 คุณเอ" if service == "คิวเล่นเกม GTA VI" else "เช่น พรีเมียร์ลีก บัญชีคุณเอ"
+                note = st.text_input(note_label, key=K("note"), max_chars=200, placeholder=note_ph)
                 calc = lg.compute_rental(income)
 
     # ---------- Summary ----------
@@ -566,10 +617,8 @@ with tab1:
                     if abs(calc.diff) < 0.01:
                         parts = [f"ค่ากลาง {fmt(calc.base_fee)}"]
                         parts += [f"{xl.split(' ', 1)[-1]} {fmt(xa)}" for xl, xa in sel_extras]
-                        auto_lbl = st.session_state.get(K("auto_ticked"))
-                        auto_txt = f"<br>🤖 ระบบติ๊ก <b>{esc(auto_lbl)}</b> ให้อัตโนมัติตามยอดสลิป" if auto_lbl and sel_extras else ""
                         notes.append(("ok", f"✅ ยอดโอนออกถูกต้อง: เข้า {fmt(calc.income)} − ออก {fmt(calc.expense)} "
-                                            f"= {fmt(calc.profit)} ฿ ({' + '.join(parts)}){auto_txt}"))
+                                            f"= {fmt(calc.profit)} ฿ ({' + '.join(parts)})"))
                     else:
                         sign = "มากกว่า" if calc.diff > 0 else "น้อยกว่า"
                         msg = (f"⚠️ ส่วนต่างที่ได้ {fmt(calc.profit)} ฿ {sign}ที่ควรได้ "
@@ -600,8 +649,13 @@ with tab1:
             rows.append('<div class="mm-row"><span>💸 ยอดโอนออก</span><b>0 ฿</b></div>')
 
         note_html = "".join(f'<div class="mm-note {k}">{m}</div>' for k, m in notes)
+        status_badge = (' <span class="mm-badge pending">⏳ รอโอนออก</span>'
+                        if payout_status == "รอโอนออก" else "")
+        tx_dt_preview = datetime.combine(tx_date, tx_time)
+        tx_dt_badge = f'{lg.th_date(tx_date, weekday=False)} {tx_time.strftime("%H:%M")}'
         st.markdown(
-            f'<div class="mm-card"><h4>{SERVICE_ICON[service]} สรุปรายการ · {esc(service)}{esc(' · ' + game) if service in lg.GAME_SERVICES else ''}</h4>'
+            f'<div class="mm-card"><h4>{SERVICE_ICON[service]} สรุปรายการ · {esc(service)}{esc(" · " + game) if service in lg.GAME_SERVICES else ""}{status_badge}</h4>'
+            f'<div class="mm-row sm" style="padding-left:0"><span>📅 วัน-เวลารายการ</span><span>{esc(tx_dt_badge)}</span></div>'
             f'{"".join(rows)}'
             f'<div class="mm-profit"><span class="l">📈 กำไรของร้าน</span><span class="v">{fmt(calc.profit)} ฿</span></div>'
             f'{note_html}</div>',
@@ -609,11 +663,17 @@ with tab1:
         )
         st.write("")
 
+        confirm_dup = True
+        if dup_matches:
+            confirm_dup = st.checkbox("⚠️ ยืนยันบันทึกซ้ำทั้งที่พบสลิปเดิมในชีท", key=K("confirm_dup"))
+
         if stretch(st.button, "💾 บันทึกรายการ", type="primary", key=K("save")):
             if calc.income <= 0:
                 st.warning("⚠️ กรุณาระบุยอดเงินเข้าที่มากกว่า 0 บาท")
             elif calc.profit < 0:
                 st.error("❌ ยอดโอนออกมากกว่ายอดเงินเข้า ตรวจสอบตัวเลขอีกครั้ง")
+            elif dup_matches and not confirm_dup:
+                st.warning("⚠️ พบสลิปที่อาจซ้ำกับรายการเดิม — ติ๊กยืนยันก่อนบันทึก หรือนำสลิปออก")
             else:
                 with st.spinner("⏳ กำลังบันทึกข้อมูลและสลิป..."):
                     tag = lg.now_th().strftime("%Y%m%d%H%M%S")
@@ -625,9 +685,9 @@ with tab1:
                         if f is None:
                             urls[pre] = ""
                             continue
-                        u, err = im.upload_image_with_error(f, subfolder=sub, prefix=f"{tag}_{pre}")
+                        u = im.upload_image(f, subfolder=sub, prefix=f"{tag}_{pre}")
                         if not u:
-                            upload_err = err or "อัปโหลดสลิปไม่สำเร็จ"
+                            upload_err = im.last_error or "อัปโหลดสลิปไม่สำเร็จ"
                             break
                         urls[pre] = u
 
@@ -649,30 +709,28 @@ with tab1:
                         if note.strip():
                             parts.append(note.strip())
 
-                        transfer_status = (
-                            "โอนแล้ว"
-                            if (service != "รับกลางไอดี" or out_amount > 0 or bool(urls["out"]))
-                            else "รอโอนออก"
-                        )
+                        slip_tokens = sr.build_slip_tokens(all_infos)
                         new_id = db.append_row({
-                            "วันที่": lg.now_th().strftime("%Y-%m-%d %H:%M"),
+                            "วันที่": tx_dt_preview.strftime("%Y-%m-%d %H:%M"),
                             "ประเภท": service,
                             "เกม": game if service in lg.GAME_SERVICES else "",
                             "รายละเอียด": " | ".join(parts),
                             "ยอดเข้า": round(calc.income, 2),
                             "ยอดออก": round(calc.expense, 2),
                             "กำไร": round(calc.profit, 2),
-                            "สถานะโอนออก": transfer_status,
+                            "สถานะโอนออก": payout_status,
                             "สลิปเข้า": urls["in1"],
                             "สลิปเข้า 2": urls["in2"],
                             "สลิปออก": urls["out"],
+                            "รหัสสลิป": slip_tokens,
                         })
                 if upload_err:
                     st.error(f"❌ {upload_err} — ยังไม่ได้บันทึกรายการ แก้ไขแล้วกดบันทึกอีกครั้ง")
                 elif new_id:
-                    st.session_state["form_nonce"] = nonce + 1   # ล้างฟอร์มและสลิป
-                    msg = (f"🎉 บันทึก #{new_id} ({service}{' · ' + game if service in lg.GAME_SERVICES else ''}) เข้า {fmt(calc.income)} ฿ · "
-                           f"กำไร {fmt(calc.profit)} ฿ เรียบร้อย")
+                    st.session_state["form_nonce"] = nonce + 1   # ล้างฟอร์มและสลิป (คงบริการ/เกม/โหมดไว้)
+                    st_txt = " · ⏳ รอโอนออก" if payout_status == "รอโอนออก" else ""
+                    msg = (f"🎉 บันทึก #{new_id} ({service}{' · ' + game if service in lg.GAME_SERVICES else ''}) "
+                           f"เข้า {fmt(calc.income)} ฿ · กำไร {fmt(calc.profit)} ฿{st_txt} เรียบร้อย")
                     if any(u and not u.startswith("https://") for u in urls.values()):
                         flash(msg + " — ⚠️ สลิปถูกเก็บในเครื่องเซิร์ฟเวอร์ชั่วคราว (Cloudinary ยังไม่พร้อม) "
                                     "อาจหายเมื่อรีบูตแอป", "warning")
@@ -707,21 +765,39 @@ def record_card(row, key_prefix: str):
     rown = int(row["_row"])
     kp = f"{key_prefix}_{rown}"
     t = row["dt"].strftime("%H:%M") if pd.notna(row["dt"]) else "--:--"
-    status_val = str(row.get("สถานะโอนออก", "")).strip()
-    status_badge = " · ⏳ รอโอนออก" if status_val == "รอโอนออก" else ""
-    title = (f"#{rid} · {t} · {lg.category_label(row['cat'])}{status_badge} · เข้า {fmt(row['ยอดเข้า'])} · "
-             f"ออก {fmt(row['ยอดออก'])} · กำไร {fmt(row['กำไร'])} ฿")
+    typ = str(row["ประเภท"])
+    pending = is_pending_row(row.get("สถานะโอนออก", ""))
+    st_tag = " · ⏳ รอโอนออก" if pending else ""
+    title = (f"#{rid} · {t} · {lg.category_label(row['cat'])} · เข้า {fmt(row['ยอดเข้า'])} · "
+             f"ออก {fmt(row['ยอดออก'])} · กำไร {fmt(row['กำไร'])} ฿{st_tag}")
     with st.expander(title):
         c1, c2 = st.columns([3, 1])
         with c1:
+            st_badge = ('<span class="mm-badge pending">⏳ รอโอนออก</span>'
+                        if pending else '<span class="mm-badge ok">✅ โอนแล้ว</span>')
+            slip_tok = str(row.get("รหัสสลิป", "") or "").strip()
+            tok_html = (f'<div class="mm-row sm"><span>🔑 รหัสสลิป: <code>{esc(slip_tok[:90])}</code></span></div>'
+                        if slip_tok else "")
             st.markdown(
                 f'<div class="mm-row"><span>💰 ยอดเงินเข้า</span><b>{fmt(row["ยอดเข้า"])} ฿</b></div>'
-                f'<div class="mm-row"><span>💸 ยอดโอนออก <span class="mm-tag">{esc(status_val or "-")}</span></span><b>{fmt(row["ยอดออก"])} ฿</b></div>'
+                f'<div class="mm-row"><span>💸 ยอดโอนออก</span><b>{fmt(row["ยอดออก"])} ฿</b></div>'
                 f'<div class="mm-row"><span>📈 กำไร</span><b>{fmt(row["กำไร"])} ฿</b></div>'
-                f'<div class="mm-row sm"><span>📝 {esc(row["รายละเอียด"]) or "-"}</span></div>',
+                f'<div class="mm-row sm"><span>สถานะ: {st_badge}</span></div>'
+                f'<div class="mm-row sm"><span>📝 {esc(row["รายละเอียด"]) or "-"}</span></div>'
+                f'{tok_html}',
                 unsafe_allow_html=True,
             )
         with c2:
+            if pending:
+                if stretch(st.button, "✅ โอนแล้ว", type="primary", key=f"{kp}_mark_paid_{rid}"):
+                    if db.update_cell(rid, "สถานะโอนออก", "โอนแล้ว", rown):
+                        flash(f"✅ เปลี่ยนสถานะ #{rid} เป็นโอนแล้ว")
+                        st.rerun()
+            elif typ == "รับกลางไอดี":
+                if stretch(st.button, "⏳ รอโอนออก", key=f"{kp}_mark_pend_{rid}"):
+                    if db.update_cell(rid, "สถานะโอนออก", "รอโอนออก", rown):
+                        flash(f"⏳ เปลี่ยนสถานะ #{rid} เป็นรอโอนออก")
+                        st.rerun()
             with st.popover("🗑️ ลบรายการ"):
                 st.write(f"ลบรายการ #{rid} ออกจาก Google Sheets?")
                 if st.button("ยืนยันลบ", type="primary", key=f"{kp}_del_{rid}"):
@@ -739,61 +815,52 @@ def record_card(row, key_prefix: str):
         with i3:
             render_slip_item(row["สลิปออก"], "สลิปออก")
 
-        t1, t2 = st.columns(2)
-        show_edit = t1.toggle("✏️ แก้ไขรายการ", key=f"{kp}_ed_{rid}")
-        show_slip = t2.toggle("📷 แนบ/เปลี่ยนสลิป", key=f"{kp}_tg_{rid}")
-
-        if show_edit:
-            e1, e2, e3 = st.columns(3)
-            new_in = e1.number_input("ยอดเข้า (฿)", min_value=0.0, value=float(row["ยอดเข้า"]),
-                                     step=10.0, format="%.2f", key=f"{kp}_ein_{rid}")
-            new_out = e2.number_input("ยอดออก (฿)", min_value=0.0, value=float(row["ยอดออก"]),
-                                      step=10.0, format="%.2f", key=f"{kp}_eout_{rid}")
-            status_opts = ["โอนแล้ว", "รอโอนออก"]
-            if status_val and status_val not in status_opts:
-                status_opts.append(status_val)
-            new_status = e3.selectbox("สถานะโอนออก", status_opts,
-                                      index=status_opts.index(status_val) if status_val in status_opts else 0,
-                                      key=f"{kp}_est_{rid}")
-            new_desc = st.text_input("รายละเอียด", value=str(row["รายละเอียด"]), max_chars=250,
-                                     key=f"{kp}_edesc_{rid}")
-            new_profit = round(new_in - new_out, 2)
-            st.caption(f"📈 กำไรใหม่: **{fmt(new_profit)} ฿**")
-            if st.button("💾 บันทึกการแก้ไข", type="primary", key=f"{kp}_esave_{rid}"):
-                if db.update_row_fields(rid, {
-                    "ยอดเข้า": round(new_in, 2),
-                    "ยอดออก": round(new_out, 2),
-                    "กำไร": new_profit,
-                    "สถานะโอนออก": new_status,
-                    "รายละเอียด": new_desc.strip(),
-                }, rown):
-                    flash(f"✅ แก้ไขรายการ #{rid} แล้ว")
-                    st.rerun()
-                else:
-                    st.error("แก้ไขไม่สำเร็จ — ข้อมูลในชีทอาจถูกแก้จากที่อื่น กด “โหลดข้อมูลล่าสุด” แล้วลองใหม่")
-
-        if show_slip:
+        if st.toggle("📷 แนบ/เปลี่ยนสลิป", key=f"{kp}_tg_{rid}"):
             u1, u2, u3 = st.columns(3)
             r1 = u1.file_uploader("สลิปเข้า 1", type=IMG_TYPES, key=f"{kp}_u1_{rid}")
             r2 = u2.file_uploader("สลิปเข้า 2", type=IMG_TYPES, key=f"{kp}_u2_{rid}")
             r3 = u3.file_uploader("สลิปออก", type=IMG_TYPES, key=f"{kp}_u3_{rid}")
+            r3_info = None
+            sync_out_amt = False
+            if r3:
+                r3_info = read_slip_with_spinner(r3)
+                u3.markdown(slip_chip_html(r3_info), unsafe_allow_html=True)
+                if r3_info.amount:
+                    sync_out_amt = u3.checkbox(
+                        f"อัปเดตยอดออกเป็น {fmt(r3_info.amount)} ฿",
+                        value=pending, key=f"{kp}_sync_out_{rid}",
+                    )
             if st.button("💾 บันทึกสลิป", key=f"{kp}_save_{rid}"):
-                changed = False
+                updates = {}
+                new_infos = []
                 for f, colname, sub, pre in ((r1, "สลิปเข้า", "incoming", "in1"),
                                              (r2, "สลิปเข้า 2", "incoming", "in2"),
                                              (r3, "สลิปออก", "outgoing", "out")):
                     if f:
-                        url, err = im.upload_image_with_error(f, subfolder=sub, prefix=f"{rid}_{pre}")
+                        info = r3_info if (pre == "out" and r3_info) else read_slip_with_spinner(f)
+                        url = im.upload_image(f, subfolder=sub, prefix=f"{rid}_{pre}")
                         if not url:
-                            st.error(f"❌ {err or 'อัปโหลดสลิปไม่สำเร็จ'}")
-                        elif colname == "สลิปออก" and status_val == "รอโอนออก":
-                            if db.update_row_fields(rid, {colname: url, "สถานะโอนออก": "โอนแล้ว"}, rown):
-                                changed = True
-                        elif db.update_cell(rid, colname, url, rown):
-                            changed = True
-                if changed:
-                    flash(f"✅ อัปเดตสลิป #{rid} แล้ว")
-                    st.rerun()
+                            st.error(f"❌ {im.last_error or 'อัปโหลดสลิปไม่สำเร็จ'}")
+                        else:
+                            updates[colname] = url
+                            new_infos.append(info)
+                            if pre == "out":
+                                updates["สถานะโอนออก"] = "โอนแล้ว"
+                                if sync_out_amt and info.amount:
+                                    new_out = round(float(info.amount), 2)
+                                    new_profit = round(float(row["ยอดเข้า"]) - new_out, 2)
+                                    updates["ยอดออก"] = new_out
+                                    updates["กำไร"] = new_profit
+                if updates:
+                    if new_infos:
+                        updates["รหัสสลิป"] = sr.build_slip_tokens(
+                            new_infos, existing=str(row.get("รหัสสลิป", "") or "")
+                        )
+                    if db.update_cells(rid, updates, rown):
+                        flash(f"✅ อัปเดตสลิป #{rid} แล้ว" + (" (เปลี่ยนสถานะเป็นโอนแล้ว)" if updates.get("สถานะโอนออก") == "โอนแล้ว" and pending else ""))
+                        st.rerun()
+                    else:
+                        st.error("อัปเดตไม่สำเร็จ — กด “โหลดข้อมูลล่าสุด” แล้วลองใหม่")
                 else:
                     st.warning("เลือกไฟล์สลิปก่อนกดบันทึก")
 
@@ -815,18 +882,31 @@ with tab2:
         if st.button("🔄 โหลดข้อมูลล่าสุดจาก Google Sheets", key="refresh_data"):
             db.clear_cache()
             st.rerun()
-        f1, f2 = st.columns([1.6, 1])
-        q = f1.text_input("🔍 ค้นหาทุกวัน (ID / ชื่อลูกค้า / รายละเอียด)", key="hist_q", placeholder="พิมพ์เพื่อค้นหา...")
+        f1, f2, f3 = st.columns([1.4, 1, 0.9])
+        q = f1.text_input("🔍 ค้นหาทุกวัน (ID / ชื่อลูกค้า / รายละเอียด / รหัสสลิป)", key="hist_q", placeholder="พิมพ์เพื่อค้นหา...")
         ftype = f2.selectbox("เกม / ประเภท", ["ทั้งหมด"] + lg.CATEGORIES, key="hist_type",
                              format_func=lambda c: c if c == "ทั้งหมด" else lg.category_label(c))
+        fstatus = f3.selectbox(
+            "สถานะ", ["ทั้งหมด", "รอโอนออก", "โอนแล้ว"], key="hist_status",
+            format_func=lambda s: f"⏳ รอโอนออก ({pending_count})" if s == "รอโอนออก" and pending_count
+            else ("⏳ รอโอนออก" if s == "รอโอนออก" else ("✅ โอนแล้ว" if s == "โอนแล้ว" else "ทั้งหมด")),
+        )
 
         base = df_all if ftype == "ทั้งหมด" else df_all[df_all["cat"] == ftype]
+        if fstatus == "รอโอนออก":
+            base = base[base["สถานะโอนออก"].map(is_pending_row)]
+        elif fstatus == "โอนแล้ว":
+            base = base[~base["สถานะโอนออก"].map(is_pending_row)]
 
-        if q.strip():
-            ql = q.strip().lower()
-            res = base[base["ID"].astype(str).str.contains(ql, regex=False) |
-                       base["รายละเอียด"].str.lower().str.contains(ql, regex=False, na=False)]
-            st.caption(f"พบ {len(res)} รายการ")
+        if q.strip() or fstatus == "รอโอนออก":
+            if q.strip():
+                ql = q.strip().lower()
+                res = base[base["ID"].astype(str).str.contains(ql, regex=False) |
+                           base["รายละเอียด"].str.lower().str.contains(ql, regex=False, na=False) |
+                           base["รหัสสลิป"].str.lower().str.contains(ql, regex=False, na=False)]
+            else:
+                res = base
+            st.caption(f"พบ {len(res)} รายการ" + (" ที่รอโอนออก" if fstatus == "รอโอนออก" else ""))
             res = res.sort_values(["dt", "ID"], ascending=False, na_position="last")
             for d in sorted(res["day"].dropna().unique(), reverse=True):
                 g = res[res["day"] == d]
