@@ -22,14 +22,11 @@ from PIL import Image
 DEFAULT_MODELS = ["gemini-flash-latest", "gemini-2.5-flash", "gemini-2.5-flash-lite"]
 
 PROMPT = (
-    "This image is a Thai bank, PromptPay, or TrueMoney transfer slip. "
-    "Reply with ONLY a valid JSON object (no markdown fences, no extra text) with these keys:\n"
-    '  "amount": transferred amount in Thai Baht as a number (e.g. 1500 or 1500.5), or null if unreadable/not a slip,\n'
-    '  "date": transfer date as "YYYY-MM-DD" in Gregorian year (convert Buddhist Era year minus 543, e.g. 2569 -> 2026), or null,\n'
-    '  "time": transfer time in 24-hour "HH:MM", or null,\n'
-    '  "ref": transaction reference / slip ID / order ID (letters and digits only, no spaces), or null,\n'
-    '  "sender": sender account name trimmed (Thai or English), or null,\n'
-    '  "receiver": receiver account name trimmed (Thai or English), or null.'
+    "Read this Thai transfer slip. Reply ONLY valid JSON with keys: "
+    '"amount" (number in THB or null), '
+    '"date" ("YYYY-MM-DD" Gregorian year, convert BE minus 543, or null), '
+    '"time" ("HH:MM" 24h or null), '
+    '"ref" (slip reference ID alphanumeric no spaces, or null).'
 )
 
 
@@ -98,7 +95,7 @@ def _client(key: str):
         return ("old", old_genai)
 
 
-def _resize_for_ai(img: Image.Image, max_side: int = 1024) -> Image.Image:
+def _resize_for_ai(img: Image.Image, max_side: int = 960) -> Image.Image:
     if img.mode not in ("RGB", "L"):
         img = img.convert("RGB")
     w, h = img.size
@@ -109,16 +106,15 @@ def _resize_for_ai(img: Image.Image, max_side: int = 1024) -> Image.Image:
 
 
 def _fast_config(kind: str):
-    """ปิด thinking + จำกัด output เป็น JSON สั้น ๆ เพื่อให้อ่านสลิปไวที่สุด"""
+    """จำกัด output เป็น JSON สั้น ๆ เพื่อให้อ่านสลิปไว (ไม่ใส่ thinking_config กันยิงซ้ำ 2 รอบ)"""
     if kind != "new":
         return None
     try:
         from google.genai import types
         return types.GenerateContentConfig(
             temperature=0,
-            max_output_tokens=256,
+            max_output_tokens=128,
             response_mime_type="application/json",
-            thinking_config=types.ThinkingConfig(thinking_budget=0),
         )
     except Exception:
         return None
