@@ -6,6 +6,9 @@ logic.py — ตรรกะคำนวณล้วน ๆ (ไม่พึ่�
 """
 from __future__ import annotations
 
+import copy
+import json
+from pathlib import Path
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, date
@@ -19,10 +22,12 @@ import pandas as pd
 TZ = ZoneInfo("Asia/Bangkok")
 
 YOK_FEE = 40.0               # ค่าโยกเฟส/โยกเมล FC Mobile (ไม่รวมค่ากลาง)
+WALLET_FEE = 10.0            # ค่าโอนวอเลท
 NO_NOTE_FEE = 5.0            # ลืมเขียนโน๊ต
 LOYAL_DISCOUNT = 20.0        # ส่วนลดค่ากลางให้ลูกค้าเก่า (ติ๊กแล้วหักจากค่ากลางทันที เช่น 60 -> 40)
 TOPUP_EXTRAS = ("nonote",)   # ค่าบริการเสริมที่ลูกค้าโอนเพิ่มแยกจากยอดหลัก -> บวกเข้ายอดเข้า+กำไร
 INF = float("inf")
+RATES_FILE = Path(__file__).resolve().parent / "office_data" / "rates.json"
 
 
 @dataclass(frozen=True)
@@ -58,6 +63,172 @@ GAMES: dict[str, Game] = {
 DEFAULT_GAME = "FC Mobile"      # รายการเก่าที่ยังไม่มีชื่อเกมในชีท นับเป็นเกมนี้
 FEE_TIERS = GAMES[DEFAULT_GAME].tiers
 PERCENT_RATE = GAMES[DEFAULT_GAME].percent
+
+
+def _serialize_game(g: Game) -> dict:
+    return {
+        "name": g.name,
+        "icon": g.icon,
+        "color": g.color,
+        "tiers": [
+            {"max": None if lim == INF else float(lim), "fee": float(fee)}
+            for lim, fee in g.tiers
+        ],
+        "percent": None if not g.percent else float(g.percent),
+        "extras": [
+            {"key": k, "label": lbl, "amount": float(amt)}
+            for k, lbl, amt in g.extras
+        ],
+        "exchange_rates": [float(r) for r in g.exchange_rates],
+        "exchange_extras": [
+            {"key": k, "label": lbl, "amount": float(amt)}
+            for k, lbl, amt in g.exchange_extras
+        ],
+    }
+
+
+_DEFAULT_RATES_SNAPSHOT: dict = {
+    "loyal_discount": float(LOYAL_DISCOUNT),
+    "topup_extras": list(TOPUP_EXTRAS),
+    "games": {name: _serialize_game(g) for name, g in GAMES.items()},
+}
+
+
+def get_rates_dict() -> dict:
+    """ส่งออกตารางเรทกลางปัจจุบันเป็น JSON-friendly dict สำหรับแสดง/แก้ไขบนหน้าเว็บ"""
+    return {
+        "loyal_discount": float(LOYAL_DISCOUNT),
+        "topup_extras": list(TOPUP_EXTRAS),
+        "games": {name: _serialize_game(g) for name, g in GAMES.items()},
+    }
+
+
+def apply_rates_dict(data: dict) -> dict:
+    """นำตารางเรทกลางจาก dict มาปรับใช้ทันที (มีผลกับ GAMES / LOYAL_DISCOUNT / TOPUP_EXTRAS)"""
+    global LOYAL_DISCOUNT, TOPUP_EXTRAS, FEE_TIERS, PERCENT_RATE
+    if not isinstance(data, dict):
+        raise ValueError("รูปแบบข้อมูลเรทกลางไม่ถูกต้อง")
+
+    if "loyal_discount" in data and data["loyal_discount"] is not None:
+        ld = float(data["loyal_discount"])
+        if ld < 0:
+            raise ValueError("ส่วนลดลูกค้าเก่าต้องไม่ติดลบ")
+        LOYAL_DISCOUNT = ld
+
+    if "topup_extras" in data and isinstance(data["topup_extras"], list):
+        clean_topup = [str(k).strip() for k in data["topup_extras"] if str(k).strip()]
+        TOPUP_EXTRAS = tuple(dict.fromkeys(clean_topup))
+
+    games_in = data.get("games")
+    if isinstance(games_in, dict):
+        new_games: dict[str, Game] = {}
+        for gname, gcfg in games_in.items():
+            if not isinstance(gcfg, dict):
+                continue
+            prev = GAMES.get(gname)
+            icon = str(gcfg.get("icon") or (prev.icon if prev else "🎮"))
+            color = str(gcfg.get("color") or (prev.color if prev else "#2a78d6"))
+
+            raw_tiers = gcfg.get("tiers") or []
+            parsed_tiers = []
+            for t in raw_tiers:
+                if not isinstance(t, dict):
+                    continue
+                mx = t.get("max")
+                lim = INF if (mx is None or str(mx).strip() in ("", "∞", "inf", "INF")) else float(mx)
+                fee = float(t.get("fee", 0) or 0)
+                if fee < 0:
+                    raise ValueError(f"ค่ากลางของ {gname} ต้องไม่ติดลบ")
+                parsed_tiers.append((lim, fee))
+            if not parsed_tiers:
+                raise ValueError(f"เกม {gname} ต้องมีขั้นเรทอย่างน้อย 1 ขั้น")
+            parsed_tiers.sort(key=lambda x: x[0])
+
+            pct_raw = gcfg.get("percent")
+            pct = None
+            if pct_raw not in (None, "", 0, "0"):
+                pct_val = float(pct_raw)
+                pct = pct_val if pct_val > 0 else None
+
+            def _parse_extras(raw_list):
+                out = []
+                seen_k = set()
+                for idx, ex in enumerate(raw_list or [], start=1):
+                    if not isinstance(ex, dict):
+                        continue
+                    lbl = str(ex.get("label", "") or "").strip()
+                    if not lbl:
+                        continue
+                    amt = float(ex.get("amount", 0) or 0)
+                    if amt < 0:
+                        raise ValueError(f"ราคาบริการเสริม '{lbl}' ต้องไม่ติดลบ")
+                    key = re.sub(r"[^a-zA-Z0-9_]", "", str(ex.get("key", "") or "").strip().lower())
+                    if not key:
+                        key = f"extra_{idx}"
+                    base_k = key
+                    n = 2
+                    while key in seen_k:
+                        key = f"{base_k}_{n}"
+                        n += 1
+                    seen_k.add(key)
+                    out.append((key, lbl, amt))
+                return tuple(out)
+
+            extras = _parse_extras(gcfg.get("extras"))
+            ex_extras = _parse_extras(gcfg.get("exchange_extras"))
+            raw_ex_rates = gcfg.get("exchange_rates") or []
+            ex_rates = tuple(float(r) for r in raw_ex_rates if r not in (None, "") and float(r) >= 0)
+            if not ex_rates and prev:
+                ex_rates = prev.exchange_rates
+
+            new_games[gname] = Game(
+                name=gname,
+                icon=icon,
+                color=color,
+                tiers=tuple(parsed_tiers),
+                percent=pct,
+                extras=extras,
+                exchange_rates=ex_rates,
+                exchange_extras=ex_extras,
+            )
+
+        if new_games:
+            GAMES.clear()
+            GAMES.update(new_games)
+            dg = DEFAULT_GAME if DEFAULT_GAME in GAMES else next(iter(GAMES))
+            FEE_TIERS = GAMES[dg].tiers
+            PERCENT_RATE = GAMES[dg].percent
+
+    return get_rates_dict()
+
+
+def save_rates_dict(data: dict) -> dict:
+    """บันทึกตารางเรทกลางลง office_data/rates.json และปรับใช้ทันที"""
+    applied = apply_rates_dict(data)
+    RATES_FILE.parent.mkdir(parents=True, exist_ok=True)
+    RATES_FILE.write_text(json.dumps(applied, ensure_ascii=False, indent=2), encoding="utf-8")
+    return applied
+
+
+def reset_rates_to_default() -> dict:
+    """คืนค่าตารางเรทกลางกลับเป็นค่าเริ่มต้น"""
+    applied = apply_rates_dict(copy.deepcopy(_DEFAULT_RATES_SNAPSHOT))
+    if RATES_FILE.exists():
+        RATES_FILE.unlink()
+    return applied
+
+
+def load_rates_if_present() -> None:
+    if not RATES_FILE.exists():
+        return
+    try:
+        raw = json.loads(RATES_FILE.read_text(encoding="utf-8"))
+        apply_rates_dict(raw)
+    except Exception:
+        pass
+
+
+load_rates_if_present()
 
 SERVICES = ["รับกลางไอดี", "การแลกไอดี", "เช่าจอดูบอล", "คิวเล่นเกม GTA VI"]
 
