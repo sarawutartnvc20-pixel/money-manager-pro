@@ -194,6 +194,32 @@ def calc_topup(extras_def: tuple, selected_keys, in_amounts: list[float] | tuple
     return total
 
 
+def match_extras_combo(extras_def: tuple, selected_keys, target_diff: float) -> list[tuple[str, str, float]]:
+    """หาชุดค่าบริการเสริม (1 ตัวหรือหลายตัวรวมกัน) ที่ผลรวมตรงกับ target_diff พอดี
+    เช่น FC Mobile (+5, +10, +40) จับคู่ได้ทั้ง 5, 10, 15, 40, 45, 50, 55 โดยไม่ชนกัน"""
+    if target_diff is None or target_diff <= 0:
+        return []
+    avail = [(xk, xl, float(xa)) for xk, xl, xa in extras_def if xk not in selected_keys and float(xa) > 0]
+    if not avail:
+        return []
+    # ค้นหาตั้งแต่ชุดขนาดเล็ก (1 ตัว -> 2 ตัว -> 3 ตัว) และเลือกเฉพาะคำตอบที่ชัดเจนไม่กำกวม
+    n = len(avail)
+    for size in range(1, n + 1):
+        hits = []
+        # iterative combination via bitmask filtered by popcount
+        for mask in range(1, 1 << n):
+            if mask.bit_count() != size:
+                continue
+            combo = [avail[i] for i in range(n) if mask & (1 << i)]
+            if abs(sum(x[2] for x in combo) - float(target_diff)) < 0.01:
+                hits.append(combo)
+        if len(hits) == 1:
+            return hits[0]
+        if len(hits) > 1:
+            return []
+    return []
+
+
 def compute_middleman(income: float, extras: float, includes_fee: bool,
                       actual_out: float | None = None, game: str = DEFAULT_GAME,
                       topup: float = 0.0, discount: float = 0.0) -> Calc:

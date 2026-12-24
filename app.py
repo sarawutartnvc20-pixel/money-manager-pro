@@ -573,9 +573,9 @@ with tab1:
                 )
                 include_fee = mode == "include"
                 # ต้องตั้งค่า checkbox ผ่าน pending key ก่อนสร้าง widget กัน StreamlitWidgetAlreadyInstantiatedError
-                pending_x_key = st.session_state.pop(K("_pending_auto_extra_key"), None)
-                if pending_x_key:
-                    st.session_state[pending_x_key] = True
+                pending_x_keys = st.session_state.pop(K("_pending_auto_extra_keys"), None) or []
+                for pk in pending_x_keys:
+                    st.session_state[pk] = True
                 ecols = st.columns(max(len(G.extras), 1))
                 chosen_keys = set()
                 for ecol, (xk, xlabel, xamt) in zip(ecols, G.extras):
@@ -610,18 +610,14 @@ with tab1:
                                                       out_amount, game, 0.0, loyal_disc)
                     if c_no_topup.diff is not None and abs(c_no_topup.diff) < 0.01:
                         calc = c_no_topup
-                # ติ๊กบริการเสริมให้อัตโนมัติเมื่อส่วนต่างตรงกับเรท (เช่น ส่วนต่าง +40 ตรงกับ โยกเฟส/โยกเมล)
+                # ติ๊กบริการเสริมให้อัตโนมัติเมื่อส่วนต่างตรงกับเรท (เดี่ยวหรือรวมหลายตัว เช่น +50 โยก+วอเลท)
                 if calc.from_slip and calc.diff and calc.diff > 0:
                     auto_sig = (round(income, 2), round(out_amount, 2), include_fee, game, loyal)
                     if st.session_state.get(K("_auto_extra_sig")) != auto_sig:
                         chosen_keys = {xk for xk, xl, _ in G.extras if st.session_state.get(K(f"x_{game}_{xk}"))}
-                        matched_xk = next(
-                            (xk for xk, _xl, xa in G.extras
-                             if xk not in chosen_keys and abs(calc.diff - xa) < 0.01),
-                            None,
-                        )
-                        if matched_xk is not None:
-                            st.session_state[K("_pending_auto_extra_key")] = K(f"x_{game}_{matched_xk}")
+                        matched = lg.match_extras_combo(G.extras, chosen_keys, calc.diff)
+                        if matched:
+                            st.session_state[K("_pending_auto_extra_keys")] = [K(f"x_{game}_{xk}") for xk, _, _ in matched]
                             st.session_state[K("_auto_extra_sig")] = auto_sig
                             st.rerun()
 
